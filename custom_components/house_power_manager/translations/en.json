@@ -139,22 +139,6 @@
             "priority": "1 is shed first. A device can take power from running devices with a lower number.",
             "control_entity": "The entity turned on when power is granted and off when it is shed.",
             "supply": "Optional. The shared supply this device draws from, such as the outdoor unit of a multi-split air conditioner. Its power and timing are set on the supply. Add the supply first with **Add shared power supply**."
-          },
-          "sections": {
-            "weather_compensation": {
-              "name": "Weather compensation (heat pump)",
-              "description": "Optional. The setpoint follows the outdoor temperature: a straight line between the setpoints at 0 °C and at 15 °C outside, flat beyond them. Requested setpoints are not used then.",
-              "data": {
-                "outdoor_sensor": "Outdoor temperature sensor",
-                "setpoint_at_0": "Setpoint at 0 °C outside",
-                "setpoint_at_15": "Setpoint at 15 °C outside"
-              },
-              "data_description": {
-                "outdoor_sensor": "Leave empty for no weather compensation.",
-                "setpoint_at_0": "E.g. the heat pump's outlet (flow) temperature when it is 0 °C outside.",
-                "setpoint_at_15": "The outlet temperature when it is 15 °C outside."
-              }
-            }
           }
         },
         "power": {
@@ -187,22 +171,6 @@
             "priority": "1 is shed first. A device can take power from running devices with a lower number.",
             "control_entity": "The entity turned on when power is granted and off when it is shed.",
             "supply": "Optional. The shared supply this device draws from, such as the outdoor unit of a multi-split air conditioner. Its power and timing are set on the supply. Add the supply first with **Add shared power supply**."
-          },
-          "sections": {
-            "weather_compensation": {
-              "name": "Weather compensation (heat pump)",
-              "description": "Optional. The setpoint follows the outdoor temperature: a straight line between the setpoints at 0 °C and at 15 °C outside, flat beyond them. Requested setpoints are not used then.",
-              "data": {
-                "outdoor_sensor": "Outdoor temperature sensor",
-                "setpoint_at_0": "Setpoint at 0 °C outside",
-                "setpoint_at_15": "Setpoint at 15 °C outside"
-              },
-              "data_description": {
-                "outdoor_sensor": "Leave empty for no weather compensation.",
-                "setpoint_at_0": "E.g. the heat pump's outlet (flow) temperature when it is 0 °C outside.",
-                "setpoint_at_15": "The outlet temperature when it is 15 °C outside."
-              }
-            }
           }
         },
         "reconfigure_power": {

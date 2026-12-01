@@ -37,18 +37,13 @@ from .const import (
     CONF_NOTIFY_SHED,
     CONF_NOTIFY_TARGETS,
     CONF_ON_MARGIN,
-    CONF_OUTDOOR_SENSOR,
     CONF_POWER_SENSOR,
     CONF_PRIORITY,
-    CONF_SETPOINT_AT_0,
-    CONF_SETPOINT_AT_15,
     CONF_SIGN,
     CONF_SUPPLY,
     CONF_UPDATE_INTERVAL,
     CONF_WARNING_MARGIN,
     CONTROL_DOMAINS,
-    DEFAULT_SETPOINT_AT_0,
-    DEFAULT_SETPOINT_AT_15,
     DEFAULTS,
     DEVICE_DEFAULTS,
     DEVICE_TYPE_CLIMATE,
@@ -138,44 +133,7 @@ def _device_schema(entry: ConfigEntry, kind: str) -> vol.Schema:
         schema[vol.Optional(CONF_SUPPLY)] = sel.SelectSelector(
             sel.SelectSelectorConfig(options=supplies, mode=sel.SelectSelectorMode.DROPDOWN)
         )
-    if kind == DEVICE_TYPE_CLIMATE:
-        schema[vol.Required(COMPENSATION_SECTION)] = section(
-            COMPENSATION_SCHEMA, {"collapsed": True}
-        )
     return vol.Schema(schema)
-
-
-# A heat pump's setpoint from the outdoor temperature; off without an outdoor sensor
-COMPENSATION_SECTION = "weather_compensation"  # in the form only: stored flat
-COMPENSATION_SCHEMA = vol.Schema(
-    {
-        vol.Optional(CONF_OUTDOOR_SENSOR): sel.EntitySelector(
-            sel.EntitySelectorConfig(domain="sensor", device_class="temperature")
-        ),
-        vol.Required(CONF_SETPOINT_AT_0): _number(5, 80, 0.5, "°C"),
-        vol.Required(CONF_SETPOINT_AT_15): _number(5, 80, 0.5, "°C"),
-    }
-)
-COMPENSATION_KEYS = (CONF_OUTDOOR_SENSOR, CONF_SETPOINT_AT_0, CONF_SETPOINT_AT_15)
-
-
-def _unpack_compensation(user_input: dict[str, Any]) -> dict[str, Any]:
-    """The section's settings, flat; none when no outdoor sensor is chosen."""
-    settings = user_input.pop(COMPENSATION_SECTION, None) or {}
-    return settings if settings.get(CONF_OUTDOOR_SENSOR) else {}
-
-
-def _pack_compensation(current: dict[str, Any]) -> dict[str, Any]:
-    """Stored settings as the form shows them."""
-    settings = {
-        CONF_SETPOINT_AT_0: DEFAULT_SETPOINT_AT_0,
-        CONF_SETPOINT_AT_15: DEFAULT_SETPOINT_AT_15,
-        **{key: current[key] for key in COMPENSATION_KEYS if key in current},
-    }
-    return {
-        **{k: v for k, v in current.items() if k not in COMPENSATION_KEYS},
-        COMPENSATION_SECTION: settings,
-    }
 
 
 # Power and timing of a device on its own supply, or of a shared supply
@@ -262,7 +220,8 @@ class HpmConfigFlow(ConfigFlow, domain=DOMAIN):
     VERSION = 1
     # 2: shared supplies are subentries, not names on devices. 3: devices have a type.
     # 4: a switch-on margin instead of the restore hysteresis.
-    MINOR_VERSION = 4
+    # 5: no weather compensation settings on devices (it belongs to Room Climate).
+    MINOR_VERSION = 5
 
     @staticmethod
     @callback
@@ -378,8 +337,7 @@ class DeviceSubentryFlow(ConfigSubentryFlow):
             errors = _validate_device(entry, user_input, subentry_id)
             if not errors:
                 self._name = user_input.pop(CONF_NAME).strip()
-                compensation = _unpack_compensation(user_input)
-                self._data = {CONF_DEVICE_TYPE: self._kind, **user_input, **compensation}
+                self._data = {CONF_DEVICE_TYPE: self._kind, **user_input}
                 if user_input.get(CONF_SUPPLY):
                     return self._async_finish()
                 if self._reconfiguring:
@@ -389,10 +347,7 @@ class DeviceSubentryFlow(ConfigSubentryFlow):
             step_id=step_id,
             data_schema=self.add_suggested_values_to_schema(
                 _device_schema(entry, self._kind),
-                {
-                    **_pack_compensation({**DEVICE_DEFAULTS, **(current or {})}),
-                    **(user_input or {}),
-                },
+                {**DEVICE_DEFAULTS, **(current or {}), **(user_input or {})},
             ),
             errors=errors,
         )

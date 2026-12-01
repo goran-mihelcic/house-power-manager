@@ -28,6 +28,7 @@ from .const import (
     DEFAULT_MARGIN,
     DEVICE_TYPE_SWITCH,
     DOMAIN,
+    RETIRED_DEVICE_KEYS,
     SUBENTRY_DEVICE,
     SUBENTRY_SUPPLY,
 )
@@ -90,6 +91,13 @@ async def async_migrate_entry(hass: HomeAssistant, entry: HpmConfigEntry) -> boo
             CONF_MARGIN, DEFAULT_MARGIN
         ) + entry.options.get(CONF_HYSTERESIS, DEFAULT_HYSTERESIS)
         hass.config_entries.async_update_entry(entry, options=options, minor_version=4)
+    if entry.minor_version < 5:
+        # 0.6.0 weather compensation settings: the feature belongs to Room Climate
+        for sub in list(entry.subentries.values()):
+            if any(key in sub.data for key in RETIRED_DEVICE_KEYS):
+                data = {k: v for k, v in sub.data.items() if k not in RETIRED_DEVICE_KEYS}
+                hass.config_entries.async_update_subentry(entry, sub, data=data)
+        hass.config_entries.async_update_entry(entry, minor_version=5)
     return True
 
 

@@ -670,7 +670,7 @@ async def test_supply_names_from_0_3_are_migrated(hass: HomeAssistant) -> None:
     assert await hass.config_entries.async_setup(entry.entry_id)
     await hass.async_block_till_done()
 
-    assert entry.minor_version == 4
+    assert entry.minor_version == 5
     supplies = [s for s in entry.subentries.values() if s.subentry_type == SUBENTRY_SUPPLY]
     assert [s.title for s in supplies] == ["Outdoor unit"]
     assert supplies[0].data[CONF_NOMINAL_POWER] == 2000
@@ -753,7 +753,6 @@ async def test_add_climate_device(hass: HomeAssistant) -> None:
             CONF_NAME: "Bedroom AC",
             CONF_PRIORITY: 3,
             CONF_CONTROL_ENTITY: "climate.bedroom",
-            "weather_compensation": {"setpoint_at_0": 40, "setpoint_at_15": 30},
         },
     )
     result = await hass.config_entries.subentries.async_configure(result["flow_id"], NEW_POWER)
@@ -779,7 +778,7 @@ async def test_device_types_from_before_0_5_are_migrated(hass: HomeAssistant) ->
     entry.add_to_hass(hass)
     assert await hass.config_entries.async_setup(entry.entry_id)
     await hass.async_block_till_done()
-    assert entry.minor_version == 4
+    assert entry.minor_version == 5
     assert {sub.subentry_id: sub.data["type"] for sub in entry.subentries.values()} == {
         "floor": "switch",
         "ac": "climate",
@@ -828,7 +827,7 @@ async def test_restore_hysteresis_becomes_the_switch_on_margin(hass: HomeAssista
     )
     entry.add_to_hass(hass)
     assert await hass.config_entries.async_setup(entry.entry_id)
-    assert entry.minor_version == 4
+    assert entry.minor_version == 5
     assert entry.options["on_margin"] == 800
     assert "hysteresis" not in entry.options
 
@@ -861,30 +860,27 @@ async def test_debug_logs_every_decision(
     assert "Actions: none" in cycle
 
 
-async def test_climate_device_with_weather_compensation(hass: HomeAssistant) -> None:
-    hass.states.async_set("sensor.outdoor", "5", {"unit_of_measurement": "°C"})
-    entry = await _setup(hass, FLOOR)
-    result = await _start_flow(hass, entry, kind="climate")
-    result = await hass.config_entries.subentries.async_configure(
-        result["flow_id"],
-        {
-            CONF_NAME: "Heat pump",
-            CONF_PRIORITY: 6,
-            CONF_CONTROL_ENTITY: "climate.heat_pump",
-            "weather_compensation": {
-                "outdoor_sensor": "sensor.outdoor",
-                "setpoint_at_0": 42,
-                "setpoint_at_15": 28,
-            },
-        },
+async def test_weather_compensation_settings_from_0_6_0_are_removed(hass: HomeAssistant) -> None:
+    set_grid(hass, 1000)
+    pump = device(
+        "pump",
+        "Heat pump",
+        "climate.heat_pump",
+        3000,
+        outdoor_sensor="sensor.outdoor",
+        setpoint_at_0=40,
+        setpoint_at_15=30,
     )
-    result = await hass.config_entries.subentries.async_configure(result["flow_id"], NEW_POWER)
-    assert result["type"] is FlowResultType.CREATE_ENTRY
-    pump = next(s for s in entry.subentries.values() if s.title == "Heat pump")
-    assert pump.data["outdoor_sensor"] == "sensor.outdoor"
-    assert pump.data["setpoint_at_0"] == 42
-    assert pump.data["setpoint_at_15"] == 28
-    assert "weather_compensation" not in pump.data
-    # Without the sensor nothing is stored: no compensation
-    ac = next(s for s in entry.subentries.values() if s.title == "Floor heating")
-    assert "setpoint_at_0" not in ac.data
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        entry_id=ENTRY_ID,
+        options={**DEFAULTS, CONF_GRID_SENSOR: GRID},
+        subentries_data=[pump, FLOOR],
+        minor_version=4,
+    )
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    assert entry.minor_version == 5
+    data = entry.subentries["pump"].data
+    assert not {"outdoor_sensor", "setpoint_at_0", "setpoint_at_15"} & set(data)
+    assert data["control_entity"] == "climate.heat_pump"

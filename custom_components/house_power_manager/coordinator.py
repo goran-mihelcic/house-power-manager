@@ -13,9 +13,6 @@ from homeassistant.components.climate import (
     ATTR_FAN_MODE,
     ATTR_HVAC_MODE,
     ATTR_HVAC_MODES,
-    ATTR_MAX_TEMP,
-    ATTR_MIN_TEMP,
-    ATTR_TARGET_TEMP_STEP,
     SERVICE_SET_FAN_MODE,
     SERVICE_SET_HVAC_MODE,
     SERVICE_SET_TEMPERATURE,
@@ -64,7 +61,6 @@ from .balancer import (
     normalize_import,
     to_watts,
 )
-from .compensation import curve_setpoint, next_setpoint
 from .const import (
     CONF_FAULT_TIMEOUT,
     CONF_GRID_SENSOR,
@@ -374,17 +370,14 @@ class HpmCoordinator(DataUpdateCoordinator[GridSnapshot]):
 
     @staticmethod
     def _follow_modes(device: ManagedDevice, old: State, new: State, is_on: bool) -> bool:
-        """A mode or setpoint set on the device itself becomes the one asked for.
-
-        Not the setpoint of a weather-compensated device: that is the curve's."""
+        """A mode or setpoint set on the device itself becomes the one asked for."""
         changed = False
         if is_on and new.state != old.state and new.state != device.desired_mode:
             device.desired_mode = new.state
             changed = True
         temp = to_float(new.attributes.get(ATTR_TEMPERATURE))
         if (
-            not device.compensated
-            and temp is not None
+            temp is not None
             and temp != to_float(old.attributes.get(ATTR_TEMPERATURE))
             and temp != device.desired_temp
         ):
@@ -405,7 +398,6 @@ class HpmCoordinator(DataUpdateCoordinator[GridSnapshot]):
             self._check_limit_warning(snapshot)
             if self.enabled:
                 now = dt_util.utcnow().timestamp()
-                self._compensate()
                 # Re-apply existing grants first (e.g. restored after a restart), so the
                 # balancer knows that power is on its way
                 await self._async_enforce(now)
@@ -552,53 +544,6 @@ class HpmCoordinator(DataUpdateCoordinator[GridSnapshot]):
                 + text
             )
         return text
-
-    def _compensate(self) -> None:
-        """Weather compensation: a heat pump's setpoint from the outdoor temperature."""
-        for device in self.devices.values():
-            if not device.compensated or not device.managed:
-                continue
-            outdoor = self.hass.states.get(device.outdoor_sensor or "")
-            outdoor_temp = to_float(outdoor.state) if _known(outdoor) else None
-            if outdoor_temp is None:
-                _LOGGER.debug(
-                    "%s: outdoor temperature %s unavailable, setpoint kept at %s",
-                    device.name,
-                    device.outdoor_sensor,
-                    device.desired_temp,
-                )
-                continue
-            curve = curve_setpoint(outdoor_temp, device.setpoint_at_0, device.setpoint_at_15)
-            state = self.hass.states.get(device.control_entity)
-            attrs = state.attributes if state else {}
-            # Within the device's own limits, so it isn't asked for what it can't take
-            if (low := to_float(attrs.get(ATTR_MIN_TEMP))) is not None:
-                curve = max(curve, low)
-            if (high := to_float(attrs.get(ATTR_MAX_TEMP))) is not None:
-                curve = min(curve, high)
-            step = to_float(attrs.get(ATTR_TARGET_TEMP_STEP)) or 1
-            setpoint = next_setpoint(curve, device.desired_temp, step)
-            _LOGGER.debug(
-                "%s: outdoor %.1f °C -> curve %.1f °C (%.1f °C at 0 °C, %.1f °C at 15 °C), "
-                "setpoint %s",
-                device.name,
-                outdoor_temp,
-                curve,
-                device.setpoint_at_0,
-                device.setpoint_at_15,
-                f"{device.desired_temp} kept" if setpoint is None else f"-> {setpoint}",
-            )
-            if setpoint is not None:
-                if device.desired_temp is not None:
-                    _LOGGER.info(
-                        "%s: setpoint %s -> %s °C for %.1f °C outside",
-                        device.name,
-                        device.desired_temp,
-                        setpoint,
-                        outdoor_temp,
-                    )
-                device.desired_temp = setpoint
-                self._save()
 
     def _sync_members(self, supply: Supply, now: float, reason: str | None = None) -> bool:
         """A supply's devices run while it is granted and they are requested.
@@ -762,16 +707,7 @@ class HpmCoordinator(DataUpdateCoordinator[GridSnapshot]):
             return [(SERVICE_TURN_OFF, {})]
         mode = on_mode(device, state)
         if is_on and (not device.desired_mode or state.state == mode):
-            # Running; in its own mode until a mode is asked for. A weather-compensated
-            # setpoint is kept up to date while it runs.
-            setpoint = to_float(state.attributes.get(ATTR_TEMPERATURE))
-            if (
-                device.compensated
-                and device.desired_temp is not None
-                and (setpoint is None or abs(setpoint - device.desired_temp) > 0.01)
-            ):
-                return [(SERVICE_SET_TEMPERATURE, {ATTR_TEMPERATURE: device.desired_temp})]
-            return []
+            return []  # running; in its own mode until a mode is asked for
         if mode is None:  # nothing to choose from: plain on
             return [] if is_on else [(SERVICE_TURN_ON, {})]
         commands = [(control.service, {control.field: mode})]
@@ -914,13 +850,6 @@ class HpmCoordinator(DataUpdateCoordinator[GridSnapshot]):
         power management off, or the device left alone, everything goes straight through.
         """
         through = not self.enabled or not device.managed
-        if temperature is not None and device.compensated and not through:
-            _LOGGER.debug(
-                "%s: setpoint %s not taken: it follows the outdoor temperature",
-                device.name,
-                temperature,
-            )
-            temperature = None
         if temperature is not None:
             device.desired_temp = temperature
             if through or device.granted:

@@ -99,16 +99,6 @@ A **Climate** device gets a stand-in `climate.<name>_power_managed`, a **Water h
 - **Changes on the thermostat itself are followed:** a mode or setpoint set on the device or in its app shows up on the stand-in.
 - **Pass-through:** with power management switched off, or the device's **Managed** switch off, commands go straight to the thermostat.
 
-### Weather compensation (heat pump)
-
-A **Climate** device can have its setpoint follow the outdoor temperature, e.g. a heat pump's outlet (flow) temperature. In the device's **Weather compensation** section, choose an outdoor temperature sensor and the setpoints at 0 °C and at 15 °C outside:
-
-- Between 0 and 15 °C the setpoint is on the straight line between the two; below 0 °C and above 15 °C it stays at the setpoint for 0 °C or 15 °C.
-- It is rounded to the device's temperature step and kept within its limits. It changes only once the curve has moved more than ¾ of a step, so the heat pump (and its cloud) isn't sent a new setpoint for every tenth of a degree.
-- It is sent with the mode when the device is switched on, and to the running device when it changes.
-- Setpoints from Room Climate (through the stand-in) or set on the device itself are not used while it is weather compensated.
-- Without an outdoor reading the last setpoint is kept.
-
 Climate devices are switched with their HVAC mode (`set_hvac_mode`) and water heaters with their operation mode (`set_operation_mode`), so devices without the optional turn on / turn off features work too.
 
 For a **Switch** device, the `switch.<name>_requested` switch is the stand-in: it shows the request, not the grant.
@@ -199,7 +189,7 @@ Set **Log level** under **Configure** to **Debug** to see why the system does wh
 - import (and the grid sensor's raw reading and age), status, limit, switch-off and switch-on levels
 - each device and shared supply: priority, requested / granted, nominal and measured power, minimum on / off time left, its control entity's state, and the mode and setpoint asked for
 - the decision, step by step: power not yet in the measurement, headroom, what was shed or kept and why, what is waiting and how much headroom it needs
-- the actions taken; every command sent to a device; weather compensation setpoints
+- the actions taken; every command sent to a device
 
 Example:
 

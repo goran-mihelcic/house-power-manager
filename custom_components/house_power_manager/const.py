@@ -93,13 +93,9 @@ CONF_POWER_SENSOR: Final = "power_sensor"
 CONF_MIN_ON_TIME: Final = "min_on_time"  # s
 CONF_MIN_OFF_TIME: Final = "min_off_time"  # s
 CONF_LATENCY: Final = "latency"  # s before a command shows in the grid measurement
-# Weather compensation of a climate device (heat pump): the setpoint follows the outdoor
-# temperature on a straight line through these two points, flat beyond them
-CONF_OUTDOOR_SENSOR: Final = "outdoor_sensor"
-CONF_SETPOINT_AT_0: Final = "setpoint_at_0"  # °C setpoint at 0 °C outside
-CONF_SETPOINT_AT_15: Final = "setpoint_at_15"  # °C setpoint at 15 °C outside
-DEFAULT_SETPOINT_AT_0: Final = 40.0
-DEFAULT_SETPOINT_AT_15: Final = 30.0
+# 0.6.0 weather compensation settings of climate devices; it belongs to Room Climate and
+# was removed in 0.6.1, the settings with it
+RETIRED_DEVICE_KEYS: Final = ("outdoor_sensor", "setpoint_at_0", "setpoint_at_15")
 # The shared power supply (a supply subentry id) a device draws from, e.g. the outdoor
 # unit of a multi-split air conditioner. Its power and timing settings are the supply's.
 CONF_SUPPLY: Final = "supply"
