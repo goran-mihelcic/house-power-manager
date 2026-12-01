@@ -142,6 +142,29 @@ Each managed device (`<name>` from its name):
 
 Each shared power supply has `binary_sensor.<name>_granted`, `sensor.<name>_granted_power` (its power sensor, or its nominal power while any of its devices is on) and `sensor.<name>_state` (attribute `devices`).
 
+## Dashboard
+
+[`dashboards/power_manager.jinja`](dashboards/power_manager.jinja) generates a Power dashboard for your own devices. It needs [Mushroom](https://github.com/piitaya/lovelace-mushroom) (HACS → Frontend).
+
+1. Copy the whole file into **Developer Tools → Template**. The result on the right is the dashboard.
+2. **Settings → Dashboards → Add dashboard** → *New dashboard from scratch*, name it e.g. *Power*, open it.
+3. ✏️ Edit → ⋮ → **Raw configuration editor**, replace everything with the result, save.
+
+Run it again after adding or removing managed devices.
+
+- **House:** *Enabled* (tap to switch power management on or off), *Headroom* (green with 1 kW or more, orange below, red over target), *Managed load*, *Grid import*, *Status*.
+- **Devices:** a tile for every managed device and shared power supply, most important first:
+
+| Tile | Colour | Meaning |
+|---|---|---|
+| Off | grey | not requested |
+| Requested | orange | requested, waiting for power; a red ↓ badge when it was switched off for lack of power |
+| Granted 2000 W | green | running, with its power (a device on a shared supply names the supply instead) |
+| Manual | blue | *Managed* switched off: left alone |
+| *(state)* | red | can't be read |
+
+Tap a tile for its details, including why it was last switched.
+
 ## Services and events
 
 | Service | Fields |

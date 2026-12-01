@@ -1,0 +1,81 @@
+{#-
+  Power Manager dashboard generator.
+
+  Paste this whole file into Developer Tools -> Template. The result on the right is a
+  dashboard: Settings -> Dashboards -> Add dashboard (new dashboard from scratch), open it,
+  edit -> three dots -> Raw configuration editor, replace everything with the result, save.
+  Run it again after adding or removing managed devices.
+
+  Needs Mushroom (HACS frontend). Every managed device and shared power supply gets a tile,
+  most important first, coloured by its state: grey Off, orange Requested (waiting for
+  power), green Granted with its power, blue Manual (Managed switched off), red when it
+  can't be read.
+-#}
+{%- set units = integration_entities('house_power_manager')
+    | select('match', '^sensor\\..*_state$')
+    | sort
+    | list -%}
+{%- set ns = namespace(rows=[]) -%}
+{%- for entity_id in units -%}
+  {%- set ns.rows = ns.rows + [{
+        'entity': entity_id,
+        'name': state_attr(entity_id, 'friendly_name') | replace(' State', ''),
+        'priority': state_attr(entity_id, 'priority') | int(0),
+      }] -%}
+{%- endfor -%}
+title: Power
+views:
+  - title: Power
+    path: power
+    icon: mdi:transmission-tower
+    type: sections
+    max_columns: 3
+    sections:
+      - type: grid
+        cards:
+          - type: heading
+            heading: House
+          - type: tile
+            entity: switch.hpm_enabled
+            name: Enabled
+            tap_action:
+              action: toggle
+          - type: custom:mushroom-template-card
+            entity: sensor.hpm_headroom
+            primary: Headroom
+            secondary: "{% raw %}{{ states(entity) | float(0) | round(0) | int }} W{% endraw %}"
+            icon: mdi:gauge
+            icon_color: >-
+              {% raw %}{% set h = states(entity) | float(none) %}{{ 'red' if h is none or h < 0 else 'orange' if h < 1000 else 'green' }}{% endraw %}
+            tap_action:
+              action: more-info
+          - type: tile
+            entity: sensor.hpm_managed_load
+            name: Managed load
+          - type: tile
+            entity: sensor.hpm_grid_import
+            name: Grid import
+          - type: tile
+            entity: sensor.hpm_status
+            name: Status
+      - type: grid
+        column_span: 2
+        cards:
+          - type: heading
+            heading: Devices
+{%- for row in ns.rows | sort(attribute='priority', reverse=true) %}
+          - type: custom:mushroom-template-card
+            entity: {{ row.entity }}
+            primary: {{ row.name | tojson }}
+            secondary: >-
+              {% raw %}{% set s = states(entity) %}{% set p = states(entity | replace('_state', '_granted_power')) %}{% set supply = state_attr(entity, 'power_supply') %}{% if s == 'running' %}Granted{{ ' ' ~ (p | float(0) | round(0) | int) ~ ' W' if p | is_number else '' }}{{ ' (' ~ supply ~ ')' if supply else '' }}{% elif s == 'shed' %}Requested{% elif s == 'override' %}Manual{% elif s == 'idle' %}Off{% else %}{{ s }}{% endif %}{% endraw %}
+            icon: >-
+              {% raw %}{{ {'running': 'mdi:power-plug', 'shed': 'mdi:timer-sand', 'override': 'mdi:hand-back-right', 'idle': 'mdi:power-plug-off-outline'}.get(states(entity), 'mdi:alert-circle-outline') }}{% endraw %}
+            icon_color: >-
+              {% raw %}{{ {'running': 'green', 'shed': 'orange', 'override': 'blue', 'idle': 'grey'}.get(states(entity), 'red') }}{% endraw %}
+            badge_icon: >-
+              {% raw %}{{ 'mdi:arrow-down-bold' if state_attr(entity, 'reason') in ['over_target', 'emergency', 'preempted'] and states(entity) == 'shed' else '' }}{% endraw %}
+            badge_color: red
+            tap_action:
+              action: more-info
+{%- endfor %}
