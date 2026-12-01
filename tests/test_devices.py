@@ -884,3 +884,65 @@ async def test_weather_compensation_settings_from_0_6_0_are_removed(hass: HomeAs
     data = entry.subentries["pump"].data
     assert not {"outdoor_sensor", "setpoint_at_0", "setpoint_at_15"} & set(data)
     assert data["control_entity"] == "climate.heat_pump"
+
+
+async def test_device_drawing_already_is_not_switched_off_while_under_target(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory
+) -> None:
+    """2026-12-01: "Switched off HPM Boiler: grid import 5884 W is over the 7200 W target".
+
+    Within its latency the boiler's power was counted on top of a measurement that already
+    included it, so 5900 + 3000 W looked over target and it was switched off and on again.
+    """
+    boiler = device("boiler", "Boiler", "input_boolean.boiler", 3000, priority=3, latency=30)
+    await setup_booleans(hass, "boiler")
+    set_grid(hass, 3000)
+    shed = async_capture_events(hass, EVENT_DEVICE_SHED)
+    await setup_hpm(hass, [boiler])
+    await _switch(hass, "switch.boiler_requested", True)
+    assert _state(hass, "input_boolean.boiler") == "on"
+
+    await _elapse(hass, freezer, 3)
+    set_grid(hass, 5900)  # its 2900 W show
+    await hass.async_block_till_done()
+    await _elapse(hass, freezer, 5)
+    assert _state(hass, "input_boolean.boiler") == "on"
+    assert shed == []
+
+    # Something else pushes import over target while it settles: still shed, as it should
+    await _elapse(hass, freezer, 2)
+    set_grid(hass, 7600)
+    await hass.async_block_till_done()
+    assert _state(hass, "input_boolean.boiler") == "off"
+
+
+async def test_debug_log_file(
+    hass: HomeAssistant, tmp_path, freezer: FrozenDateTimeFactory
+) -> None:
+    hass.config.config_dir = str(tmp_path)
+    logger = logging.getLogger("custom_components.house_power_manager")
+    entry = await _setup(hass, FLOOR)
+    await _switch(hass, "switch.hpm_debug_log", True)
+    assert (
+        hass.states.get("switch.hpm_debug_log")
+        .attributes["path"]
+        .endswith("house_power_manager.log")
+    )
+    assert logger.level == logging.DEBUG  # into the file at debug ...
+    await _switch(hass, "switch.floor_heating_requested", True)
+    await _elapse(hass, freezer, 6)
+
+    # ... while Home Assistant's own log still gets Info (the Log level option)
+    hass.config_entries.async_update_entry(entry, options={**entry.options, "log_level": "warning"})
+    await hass.async_block_till_done()
+    assert logger.level == logging.DEBUG
+    await _switch(hass, "switch.hpm_debug_log", False)
+    assert logger.level == logging.WARNING
+    assert logger.propagate
+
+    text = await hass.async_add_executor_job(
+        (tmp_path / "house_power_manager.log").read_text, "utf-8"
+    )
+    assert "Debug log file started" in text
+    assert "Cycle: import 1000 W" in text
+    assert "Restoring Floor heating (headroom)" in text

@@ -100,3 +100,42 @@ async def test_device_on_a_supply_names_it(hass: HomeAssistant) -> None:
     await hass.async_block_till_done()
     assert await _tile(hass, "sensor.bedroom_ac_state") == ("Granted (Outdoor unit)", "green")
     assert await _tile(hass, "sensor.outdoor_unit_state") == ("Granted 2500 W", "green")
+
+
+async def _tap(hass: HomeAssistant, entity: str) -> dict:
+    """Run a device tile's tap action as the dashboard would; returns the action."""
+    dashboard = await _dashboard(hass)
+    tile = next(
+        t for t in dashboard["views"][0]["sections"][1]["cards"] if t.get("entity") == entity
+    )
+    action = tile["tap_action"]
+    if action["action"] == "perform-action":
+        domain, service = action["perform_action"].split(".")
+        await hass.services.async_call(domain, service, action["target"], blocking=True)
+        await hass.async_block_till_done()
+    return tile
+
+
+async def test_tapping_a_device_toggles_its_request(hass: HomeAssistant) -> None:
+    await _setup(hass)
+    tile = await _tap(hass, "sensor.pool_pump_state")  # Off -> requested, and granted
+    assert tile["tap_action"]["target"] == {"entity_id": "switch.pool_pump_requested"}
+    assert tile["hold_action"] == {"action": "more-info"}
+    assert hass.states.get("switch.pool_pump_requested").state == "on"
+    assert await _tile(hass, "sensor.pool_pump_state") == ("Granted 1000 W", "green")
+
+    await _tap(hass, "sensor.pool_pump_state")  # granted -> released
+    assert await _tile(hass, "sensor.pool_pump_state") == ("Off", "grey")
+
+    set_grid(hass, 6000)  # no room: requested, not granted
+    await _tap(hass, "sensor.floor_heating_state")
+    assert await _tile(hass, "sensor.floor_heating_state") == ("Requested", "orange")
+    await _tap(hass, "sensor.floor_heating_state")  # requested -> released
+    assert await _tile(hass, "sensor.floor_heating_state") == ("Off", "grey")
+
+
+async def test_tapping_a_supply_opens_its_details(hass: HomeAssistant) -> None:
+    await _setup(hass)
+    tile = await _tap(hass, "sensor.outdoor_unit_state")
+    assert tile["tap_action"] == {"action": "more-info"}
+    assert "hold_action" not in tile

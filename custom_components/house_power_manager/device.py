@@ -65,6 +65,7 @@ class PowerUnit:
     changed_at: float | None = None  # epoch s of the last grant change
     reason: str | None = None  # why the grant last changed
     commanded_at: float | None = None  # last command sent to a control entity
+    import_at_change: float | None = None  # W grid import at the last change or command
 
     def stored(self) -> dict[str, Any]:
         """Kept in the store and restored after a restart."""
@@ -135,6 +136,7 @@ class ManagedDevice(PowerUnit):
             latency=self.latency,
             changed_at=self.changed_at,
             commanded_at=self.commanded_at,
+            import_at_change=self.import_at_change,
             followed=self.reason == Reason.MANUAL,
             name=self.name,
         )
@@ -180,6 +182,13 @@ class Supply(PowerUnit):
 
     def as_input(self, measured_power: float | None) -> DeviceInput:
         commands = [d.commanded_at for d in self.active if d.commanded_at is not None]
+        # Grid import at the latest change: the supply's own or a command to one of its devices
+        events = [(self.changed_at, self.import_at_change)] + [
+            (d.commanded_at, d.import_at_change) for d in self.active
+        ]
+        latest = max(
+            (e for e in events if e[0] is not None), key=lambda e: e[0], default=(None, None)
+        )
         return DeviceInput(
             id=self.id,
             priority=self.priority,
@@ -194,6 +203,7 @@ class Supply(PowerUnit):
             commanded_at=max(commands, default=None),
             followed=self.reason == Reason.MANUAL,
             name=self.name,
+            import_at_change=latest[1],
         )
 
     @property

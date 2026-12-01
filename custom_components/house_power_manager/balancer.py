@@ -112,6 +112,7 @@ class DeviceInput:
     # once the measurement shows import over target
     followed: bool = False
     name: str = ""  # for the decision trace
+    import_at_change: float | None = None  # W grid import when changed or commanded
 
     @property
     def label(self) -> str:
@@ -145,14 +146,29 @@ class DeviceInput:
             return self.nominal_power
         return self.measured_power
 
-    def unseen(self, now: float) -> float:
-        """W a recent grant change will still add to (negative: remove from) the measurement."""
+    def unseen(self, now: float, grid_import: float | None = None) -> float:
+        """W a recent grant change will still add to (negative: remove from) the measurement.
+
+        What already shows counts: the device's own power sensor, or how far grid import
+        has moved since the change (`import_at_change`). Without that a device already
+        drawing was counted again for its whole latency, pushed import over target on
+        paper and was switched off while import was well under target (2026-12-01).
+        """
         if self.followed or not self.settling(now):
             return 0.0
-        measured = self.measured_power
+        nominal, measured = self.nominal_power, self.measured_power
+        moved = (
+            grid_import - self.import_at_change
+            if grid_import is not None and self.import_at_change is not None
+            else None
+        )
         if self.granted:
-            return self.nominal_power if measured is None else max(self.nominal_power - measured, 0)
-        return -(self.nominal_power if measured is None else measured)
+            arrived = max(measured or 0.0, moved or 0.0)
+            return nominal - min(max(arrived, 0.0), nominal)
+        drawing = nominal if measured is None else measured
+        if moved is not None:
+            drawing = min(drawing, nominal - min(max(-moved, 0.0), nominal))
+        return -drawing
 
 
 @dataclass(frozen=True, slots=True)
@@ -204,13 +220,19 @@ def decide(
         return actions
 
     # Headroom once changes not yet in the measurement have taken effect
-    headroom = grid.headroom - sum(d.unseen(now) for d in devices if d.id not in revoked)
+    pending = {d.id: d.unseen(now, grid.grid_import) for d in devices if d.id not in revoked}
+    headroom = grid.headroom - sum(pending.values())
     headroom += sum(d.load(now) for d in devices if d.id in revoked)
     for device in devices:
-        if device.id not in revoked and (unseen := device.unseen(now)):
+        if (unseen := pending.get(device.id)) or (device.id in pending and device.settling(now)):
+            since = (
+                f", import {device.import_at_change:.0f} W at the change"
+                if device.import_at_change is not None
+                else ""
+            )
             note(
                 f"{device.label}: {unseen:+.0f} W not in the measurement yet "
-                f"({device.settle_left(now):.0f} s of {device.latency:.0f} s latency left)"
+                f"({device.settle_left(now):.0f} s of {device.latency:.0f} s latency left{since})"
             )
     for device in devices:
         if device.id in revoked:

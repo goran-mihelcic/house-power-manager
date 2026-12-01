@@ -70,6 +70,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: HpmConfigEntry) -> bool:
 async def async_unload_entry(hass: HomeAssistant, entry: HpmConfigEntry) -> bool:
     """Stop balancing and remove the entities."""
     if unloaded := await hass.config_entries.async_unload_platforms(entry, PLATFORMS):
+        await entry.runtime_data.debug_log.async_disable()
         logging.getLogger(__name__).setLevel(logging.NOTSET)  # back to Home Assistant's
     return unloaded
 

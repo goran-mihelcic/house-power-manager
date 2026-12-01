@@ -9,7 +9,8 @@
   Needs Mushroom (HACS frontend). Every managed device and shared power supply gets a tile,
   most important first, coloured by its state: grey Off, orange Requested (waiting for
   power), green Granted with its power, blue Manual (Managed switched off), red when it
-  can't be read.
+  can't be read. Tapping a device toggles its request (Off -> requested; requested or
+  granted -> released); holding it opens its details. A supply's tile opens its details.
 -#}
 {%- set units = integration_entities('house_power_manager')
     | select('match', '^sensor\\..*_state$')
@@ -21,6 +22,8 @@
         'entity': entity_id,
         'name': state_attr(entity_id, 'friendly_name') | replace(' State', ''),
         'priority': state_attr(entity_id, 'priority') | int(0),
+        'request': device_entities(device_id(entity_id))
+            | select('match', '^switch\\..*_requested$') | first | default(''),
       }] -%}
 {%- endfor -%}
 title: Power
@@ -76,6 +79,16 @@ views:
             badge_icon: >-
               {% raw %}{{ 'mdi:arrow-down-bold' if state_attr(entity, 'reason') in ['over_target', 'emergency', 'preempted'] and states(entity) == 'shed' else '' }}{% endraw %}
             badge_color: red
+{%- if row.request %}
+            tap_action:
+              action: perform-action
+              perform_action: switch.toggle
+              target:
+                entity_id: {{ row.request }}
+            hold_action:
+              action: more-info
+{%- else %}
             tap_action:
               action: more-info
+{%- endif %}
 {%- endfor %}

@@ -94,6 +94,7 @@ from .const import (
     SUBENTRY_DEVICE,
     SUBENTRY_SUPPLY,
 )
+from .debug_log import DebugFileLog
 from .device import ManagedDevice, PowerUnit, Supply
 
 _LOGGER = logging.getLogger(__name__)
@@ -182,10 +183,9 @@ def _reload_relevant(entry: ConfigEntry) -> dict[str, tuple[str, dict[str, Any]]
     }
 
 
-def apply_log_level(options: Mapping[str, Any]) -> None:
+def log_level(options: Mapping[str, Any]) -> str:
     """The integration's log level from its options; debug logs every balancing cycle."""
-    level = options.get(CONF_LOG_LEVEL, DEFAULT_LOG_LEVEL)
-    logging.getLogger(__package__).setLevel(level.upper())
+    return str(options.get(CONF_LOG_LEVEL, DEFAULT_LOG_LEVEL)).upper()
 
 
 def _notifications(options: Mapping[str, Any]) -> dict[str, Any]:
@@ -211,13 +211,14 @@ class HpmCoordinator(DataUpdateCoordinator[GridSnapshot]):
         )
         self._options = dict(options)
         self._subentries = _reload_relevant(entry)
+        self.debug_log = DebugFileLog(hass)
         self.grid_sensor: str = options[CONF_GRID_SENSOR]
         self.import_positive = options[CONF_SIGN] == SIGN_IMPORT_POSITIVE
         self.fault_timeout = timedelta(seconds=options[CONF_FAULT_TIMEOUT])
         self.limit = float(options[CONF_IMPORT_LIMIT])
         self.margin = float(options[CONF_MARGIN])
         self.on_margin = float(options[CONF_ON_MARGIN])
-        apply_log_level(options)
+        self.debug_log.set_level(log_level(options))
         self.notifications = _notifications(options)
         self._limit_warned = False  # re-armed once import is back under target
         self.enabled = True
@@ -463,7 +464,8 @@ class HpmCoordinator(DataUpdateCoordinator[GridSnapshot]):
         if changed:
             self._save()
         if actions:
-            self._notify_overload(actions, grid)
+            pending = sum(i.unseen(now, grid.grid_import) for i in inputs)
+            self._notify_overload(actions, grid, pending)
         return changed
 
     def _log_cycle(
@@ -572,6 +574,7 @@ class HpmCoordinator(DataUpdateCoordinator[GridSnapshot]):
         unit.changed_at = now
         unit.reason = action.reason
         unit.commanded_at = None
+        unit.import_at_change = grid.grid_import
         if isinstance(unit, Supply):
             self._sync_members(unit, now, action.reason)
         if action.grant:
@@ -611,8 +614,11 @@ class HpmCoordinator(DataUpdateCoordinator[GridSnapshot]):
 
     # ---- Notifications ---------------------------------------------------
 
-    def _notify_overload(self, actions: list[Action], grid: GridSnapshot) -> None:
-        """One message for the devices switched off in this cycle because of overload."""
+    def _notify_overload(self, actions: list[Action], grid: GridSnapshot, pending: float) -> None:
+        """One message for the devices switched off in this cycle because of overload.
+
+        `pending`: W from recent changes the measurement doesn't show yet, which counted.
+        """
         shed = [a for a in actions if a.reason in (Reason.OVER_TARGET, Reason.EMERGENCY)]
         if not shed or not self.notifications[CONF_NOTIFY_SHED]:
             return
@@ -621,7 +627,10 @@ class HpmCoordinator(DataUpdateCoordinator[GridSnapshot]):
             cause = f"over the {self.limit:.0f} W limit"
         else:
             cause = f"over the {grid.target:.0f} W target"
-        self._notify(f"Switched off {names}: grid import {grid.grid_import:.0f} W is {cause}.")
+        coming = f", with {pending:.0f} W more on its way," if pending >= 1 else ""
+        self._notify(
+            f"Switched off {names}: grid import {grid.grid_import:.0f} W{coming} is {cause}."
+        )
 
     def _check_limit_warning(self, grid: GridSnapshot) -> None:
         """Warn once when import comes close to the limit; again after it was under target."""
@@ -720,6 +729,7 @@ class HpmCoordinator(DataUpdateCoordinator[GridSnapshot]):
     ) -> None:
         """A command to the control entity; its echo is not taken for a manual change."""
         device.commanded_at = dt_util.utcnow().timestamp()
+        device.import_at_change = self._last_import
         _LOGGER.debug("%s: %s %s %s", device.name, service, device.control_entity, data or "")
         try:
             await self.hass.services.async_call(
@@ -794,7 +804,7 @@ class HpmCoordinator(DataUpdateCoordinator[GridSnapshot]):
         self.limit = float(options[CONF_IMPORT_LIMIT])
         self.margin = float(options[CONF_MARGIN])
         self.on_margin = float(options[CONF_ON_MARGIN])
-        apply_log_level(options)
+        self.debug_log.set_level(log_level(options))
         self.notifications = _notifications(options)
         for subentry_id, device in self.devices.items():
             device.priority = int(entry.subentries[subentry_id].data[CONF_PRIORITY])

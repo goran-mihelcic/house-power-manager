@@ -338,6 +338,9 @@
       },
       "managed": {
         "name": "Managed"
+      },
+      "debug_log": {
+        "name": "Debug log file"
       }
     },
     "water_heater": {

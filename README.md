@@ -128,6 +128,7 @@ House Power Manager device:
 | `sensor.hpm_status` | `normal` / `limiting` (over target) / `emergency` (over limit) / `sensor_fault` |
 | `number.hpm_import_limit`, `number.hpm_margin`, `number.hpm_on_margin` | Runtime-adjustable limit, switch-off and switch-on margin |
 | `switch.hpm_enabled` | Master switch |
+| `switch.hpm_debug_log` | Debug log file: everything at debug level in `/config/house_power_manager.log` |
 
 Each managed device (`<name>` from its name):
 
@@ -163,7 +164,7 @@ Run it again after adding or removing managed devices.
 | Manual | blue | *Managed* switched off: left alone |
 | *(state)* | red | can't be read |
 
-Tap a tile for its details, including why it was last switched.
+**Tap a device tile to toggle its request:** an Off device becomes requested (and runs once there is room); a requested or granted one is released. **Hold** it for its details, including why it was last switched. A shared supply has no request of its own: tap its tile for details, and toggle its indoor units instead.
 
 ## Services and events
 
@@ -207,7 +208,12 @@ automation:
 
 ## Logging
 
-Set **Log level** under **Configure** to **Debug** to see why the system does what it does. Every balancing cycle is logged with:
+**Where to find it:**
+
+- **Debug log file** (switch on the House Power Manager device, under *Configuration*; kept after restarts): everything at debug level goes to **`/config/house_power_manager.log`** (rotated at 5 MB, 3 old files kept), whatever *Log level* is set to. Home Assistant's own log is not flooded. Open it with the File editor or Studio Code Server, or over SSH/Samba. This is the easiest way to find out why something happened.
+- **Home Assistant's log** (Settings → System → Logs): gets what **Log level** under **Configure** lets through. The default view only lists warnings and errors (every switch-off notification is also a warning there); use **Show raw logs** or **Download full log** and search for `house_power_manager` to see Info and Debug lines.
+
+At debug level every balancing cycle is logged with:
 
 - import (and the grid sensor's raw reading and age), status, limit, switch-off and switch-on levels
 - each device and shared supply: priority, requested / granted, nominal and measured power, minimum on / off time left, its control entity's state, and the mode and setpoint asked for
@@ -228,7 +234,7 @@ Cycle: import 7500 W (sensor.grid_power 7500 W, 0 s old), status limiting, limit
   Actions: Pool pump off (over_target)
 ```
 
-Debug is verbose (a few lines every update interval): switch it back to Info once you have what you need. The level applies to `custom_components.house_power_manager` and overrides Home Assistant's `logger:` setting for it while the integration is loaded.
+Debug is verbose (a few lines every update interval): switch the file off, or *Log level* back to Info, once you have what you need. The level applies to `custom_components.house_power_manager` and overrides Home Assistant's `logger:` setting for it while the integration is loaded.
 
 ## Development
 

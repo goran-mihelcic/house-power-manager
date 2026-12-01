@@ -278,3 +278,28 @@ def test_trace_explains_settling() -> None:
 def test_trace_is_optional_and_changes_nothing() -> None:
     devices = [on("a", 1, 2000), dev("b", 5, 500)]
     assert decide(grid(7400), devices, NOW, 200) == decide(grid(7400), devices, NOW, 200, [])
+
+
+# ---- Power already in the measurement ----------------------------------------
+
+
+def test_device_just_switched_on_already_measured_is_not_counted_twice() -> None:
+    # The boiler (3000 W, no power sensor) was switched on at 3000 W import; import is
+    # now 5900 W: its power has arrived. 5900 W is under the 7200 W target: keep it.
+    boiler = on("boiler", 3, 3000, changed_at=NOW - 3, latency=30, import_at_change=3000)
+    assert decide(grid(5900), [boiler], NOW, 200) == []
+
+
+def test_device_just_switched_on_not_yet_measured_still_counts() -> None:
+    boiler = on("boiler", 3, 3000, changed_at=NOW - 3, latency=30, import_at_change=5000)
+    # nothing arrived yet: 5000 + 3000 W would be over target
+    assert changes(decide(grid(5000), [boiler], NOW)) == [("boiler", False, Reason.OVER_TARGET)]
+
+
+def test_device_just_switched_off_already_measured_frees_nothing_more() -> None:
+    # Switched off at 8000 W import; now 5000 W: its power has gone already
+    pool = dev("pool", 1, 3000, changed_at=NOW - 3, latency=30, import_at_change=8000)
+    floor = on("floor", 2, 2000)
+    trace: list[str] = []
+    decide(grid(7300), [pool, floor], NOW, 0, trace)
+    assert decide(grid(5000), [pool, floor], NOW) == []
