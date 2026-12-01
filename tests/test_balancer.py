@@ -236,3 +236,45 @@ def test_device_switched_by_hand_is_not_shed_in_advance() -> None:
     assert decide(grid(1000), [floor, dev("pool", 9, 500)], NOW) == []
     # Once it shows and import is over target, it is balanced like any other device
     assert changes(decide(grid(8000), [floor], NOW + 10)) == [("floor", False, Reason.EMERGENCY)]
+
+
+# ---- Decision trace -----------------------------------------------------
+
+
+def test_trace_explains_shedding() -> None:
+    trace: list[str] = []
+    devices = [
+        on("ac", 1, 1500, min_on=300, changed_at=NOW - 60, name="AC"),
+        on("floor", 2, 2000, name="Floor"),
+    ]
+    decide(grid(7400), devices, NOW, 200, trace)
+    text = "\n".join(trace)
+    assert "Headroom -200 W measured" in text
+    assert "Over target by 200 W" in text
+    assert "AC [priority 1]: kept, 240 s of minimum on time left" in text
+    assert "Floor [priority 2]: shed (over_target), frees 2000 W" in text
+
+
+def test_trace_explains_waiting() -> None:
+    trace: list[str] = []
+    devices = [
+        dev("ev", 9, 7000, name="EV"),
+        dev("pump", 3, 800, min_off=300, changed_at=NOW - 100, name="Pump"),
+    ]
+    decide(grid(6000), devices, NOW, 200, trace)
+    text = "\n".join(trace)
+    assert "Pump [priority 3]: waits 200 s more (minimum off time)" in text
+    assert "EV [priority 9]: needs 7200 W, headroom 1200 W -> waits" in text
+
+
+def test_trace_explains_settling() -> None:
+    trace: list[str] = []
+    devices = [on("a", 5, 500, changed_at=NOW - 2, latency=10, name="A"), dev("b", 1, 500)]
+    decide(grid(1000), devices, NOW, 0, trace)
+    assert any("A [priority 5]: +500 W not in the measurement yet" in line for line in trace)
+    assert any(line.startswith("Waiting for changes to show") for line in trace)
+
+
+def test_trace_is_optional_and_changes_nothing() -> None:
+    devices = [on("a", 1, 2000), dev("b", 5, 500)]
+    assert decide(grid(7400), devices, NOW, 200) == decide(grid(7400), devices, NOW, 200, [])

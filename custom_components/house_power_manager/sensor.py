@@ -40,7 +40,13 @@ def _measurement_attrs(ctl: HpmCoordinator) -> dict[str, Any]:
 
 
 def _headroom_attrs(ctl: HpmCoordinator) -> dict[str, Any]:
-    return {"limit": ctl.limit, "margin": ctl.margin, "target": ctl.data.target}
+    return {
+        "limit": ctl.limit,
+        "switch_off_margin": ctl.margin,
+        "switch_on_margin": ctl.on_margin,
+        "target": ctl.data.target,
+        "switch_on_level": ctl.limit - ctl.on_margin,
+    }
 
 
 def _status_attrs(ctl: HpmCoordinator) -> dict[str, Any]:

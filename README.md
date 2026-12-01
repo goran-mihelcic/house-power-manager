@@ -21,12 +21,13 @@ Settings → Devices & services → Add integration → **House Power Manager**.
 | Grid power sensor | – | Power on the main connection (W, kW or MW). With PV this is import minus export, not house load. |
 | Sign convention | positive while importing | Pick *negative while importing* if the sensor reads negative when the house draws from the grid. |
 | Import limit | 7600 W | Import at which the limiter cuts supply. |
-| Margin | 400 W | Import is kept this far below the limit: `target = limit − margin`. |
-| Restore hysteresis | 200 W | A device is restored only when headroom exceeds its power by this much. |
+| Switch-off margin | 400 W | Devices are switched off while import is above `limit − switch-off margin` (the target, 7200 W). |
+| Switch-on margin | 600 W | A device is switched on only if import, its own power included, stays at or below `limit − switch-on margin` (7000 W). Larger than the switch-off margin, so a device switched on isn't switched off again straight away. |
 | Update interval | 5 s | Periodic re-check, in addition to every sensor change. |
 | Sensor fault timeout | 60 s | Without a fresh reading for this long the status becomes `sensor_fault`. Until then the last good reading is used. |
+| Log level | Info | Warning: problems only. Info: devices switched, status changes. Debug: every balancing cycle with all it was based on (see [Logging](#logging)). |
 
-All settings can be changed later under **Configure**. Limit and margin can also be changed at runtime with their number entities, without a reload.
+All settings can be changed later under **Configure**. Limit and margins can also be changed at runtime with their number entities, without a reload.
 
 ### Notifications
 
@@ -37,7 +38,7 @@ In the **Notifications** section of the same form:
 | Notify targets | – | A notify action such as `mobile_app_my_phone`, or a notify entity such as `notify.family`. Several are allowed. |
 | Device switched off because of overload | on | One message per balancing step listing the devices switched off because import went over the target or the limit. |
 | Import close to the limit | on | Sent when import comes within the warning margin of the limit, and again only after import was back under the target. |
-| Warning margin | 200 W | With the default limit and margin: warns at 7400 W, between the 7200 W target and the 7600 W limit. At most the margin. |
+| Warning margin | 200 W | With the default limit and margin: warns at 7400 W, between the 7200 W target and the 7600 W limit. At most the switch-off margin. |
 
 Devices switched off to make room for a more important device (`preempted`) or because their request ended are not notified. Every message is also written to the log as a warning.
 
@@ -81,7 +82,7 @@ Several devices can draw from one supply, such as the indoor units of a multi-sp
 The balancer then treats the supply as one load:
 
 - It is requested while any of its devices is requested, and as important as the most important of them.
-- Switching it on needs headroom for the supply's nominal power + hysteresis. More devices joining a running supply are switched on straight away.
+- Switching it on needs room for the supply's nominal power within the switch-on margin. More devices joining a running supply are switched on straight away.
 - When it is shed, all its devices are switched off. When there is room again, the devices still requested come back on.
 - The last device released keeps running until the supply has run its minimum on time.
 - A device switched on by hand also runs its supply.
@@ -98,6 +99,16 @@ A **Climate** device gets a stand-in `climate.<name>_power_managed`, a **Water h
 - **Changes on the thermostat itself are followed:** a mode or setpoint set on the device or in its app shows up on the stand-in.
 - **Pass-through:** with power management switched off, or the device's **Managed** switch off, commands go straight to the thermostat.
 
+### Weather compensation (heat pump)
+
+A **Climate** device can have its setpoint follow the outdoor temperature, e.g. a heat pump's outlet (flow) temperature. In the device's **Weather compensation** section, choose an outdoor temperature sensor and the setpoints at 0 °C and at 15 °C outside:
+
+- Between 0 and 15 °C the setpoint is on the straight line between the two; below 0 °C and above 15 °C it stays at the setpoint for 0 °C or 15 °C.
+- It is rounded to the device's temperature step and kept within its limits. It changes only once the curve has moved more than ¾ of a step, so the heat pump (and its cloud) isn't sent a new setpoint for every tenth of a degree.
+- It is sent with the mode when the device is switched on, and to the running device when it changes.
+- Setpoints from Room Climate (through the stand-in) or set on the device itself are not used while it is weather compensated.
+- Without an outdoor reading the last setpoint is kept.
+
 Climate devices are switched with their HVAC mode (`set_hvac_mode`) and water heaters with their operation mode (`set_operation_mode`), so devices without the optional turn on / turn off features work too.
 
 For a **Switch** device, the `switch.<name>_requested` switch is the stand-in: it shows the request, not the grant.
@@ -107,7 +118,7 @@ For a **Switch** device, the `switch.<name>_requested` switch is the stand-in: i
 ### How balancing works
 
 - **Over target:** granted devices are shed, least important first (equal priority: largest first), until import is back under target. Devices whose power sensor shows they draw nothing are skipped.
-- **Under target:** one requested device is restored per cycle, most important first, when headroom ≥ its nominal power + hysteresis. Nothing is restored while an earlier change hasn't shown in the measurement yet (latency).
+- **Under target:** one requested device is restored per cycle, most important first, when import plus its nominal power stays at or below the switch-on level (limit − switch-on margin). Nothing is restored while an earlier change hasn't shown in the measurement yet (latency).
 - **Priority:** if the most important waiting device doesn't fit, less important running devices are shed to make room for it.
 - **Shared power supply:** one load for the balancer; see above.
 - **Sensor fault:** grants are held, nothing new is switched on; ended requests are still switched off.
@@ -125,7 +136,7 @@ House Power Manager device:
 | `sensor.hpm_headroom` | `target − grid_import`; negative when over target |
 | `sensor.hpm_managed_load` | Power drawn by managed devices |
 | `sensor.hpm_status` | `normal` / `limiting` (over target) / `emergency` (over limit) / `sensor_fault` |
-| `number.hpm_import_limit`, `number.hpm_margin` | Runtime-adjustable limit and margin |
+| `number.hpm_import_limit`, `number.hpm_margin`, `number.hpm_on_margin` | Runtime-adjustable limit, switch-off and switch-on margin |
 | `switch.hpm_enabled` | Master switch |
 
 Each managed device (`<name>` from its name):
@@ -180,6 +191,31 @@ automation:
         data:
           message: "{{ trigger.event.data.device }} switched off ({{ trigger.event.data.reason }})"
 ```
+
+## Logging
+
+Set **Log level** under **Configure** to **Debug** to see why the system does what it does. Every balancing cycle is logged with:
+
+- import (and the grid sensor's raw reading and age), status, limit, switch-off and switch-on levels
+- each device and shared supply: priority, requested / granted, nominal and measured power, minimum on / off time left, its control entity's state, and the mode and setpoint asked for
+- the decision, step by step: power not yet in the measurement, headroom, what was shed or kept and why, what is waiting and how much headroom it needs
+- the actions taken; every command sent to a device; weather compensation setpoints
+
+Example:
+
+```
+Cycle: import 7500 W (sensor.grid_power 7500 W, 0 s old), status limiting, limit 7600 W, switch-off above 7200 W, switch-on up to 7000 W
+  Floor heating [priority 5]: requested, not granted, nominal 2000 W, input_boolean.floor off
+  Pool pump [priority 1]: requested, granted, nominal 1000 W, input_boolean.pool on
+  Decision:
+    Pool pump [priority 1]: +1000 W not in the measurement yet (8 s of 10 s latency left)
+    Headroom -300 W measured, -1300 W once pending changes show
+    Over target by 1300 W
+    Pool pump [priority 1]: shed (over_target), frees 1000 W
+  Actions: Pool pump off (over_target)
+```
+
+Debug is verbose (a few lines every update interval): switch it back to Info once you have what you need. The level applies to `custom_components.house_power_manager` and overrides Home Assistant's `logger:` setting for it while the integration is loaded.
 
 ## Development
 

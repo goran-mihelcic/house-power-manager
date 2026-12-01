@@ -1,4 +1,4 @@
-"""Import limit and margin, adjustable at runtime and stored in the entry options."""
+"""Import limit and margins, adjustable at runtime and stored in the entry options."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ from homeassistant.const import EntityCategory, UnitOfPower
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
-from .const import CONF_IMPORT_LIMIT, CONF_MARGIN
+from .const import CONF_IMPORT_LIMIT, CONF_MARGIN, CONF_ON_MARGIN
 from .coordinator import HpmConfigEntry, HpmCoordinator
 from .entity import HpmEntity
 
@@ -35,6 +35,7 @@ def _watts(key: str, low: float, high: float, step: float) -> NumberEntityDescri
 NUMBERS: tuple[NumberEntityDescription, ...] = (
     _watts(CONF_IMPORT_LIMIT, 1000, 50000, 100),
     _watts(CONF_MARGIN, 0, 5000, 50),
+    _watts(CONF_ON_MARGIN, 0, 5000, 50),
 )
 
 

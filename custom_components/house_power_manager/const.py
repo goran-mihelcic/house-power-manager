@@ -10,19 +10,31 @@ DOMAIN: Final = "house_power_manager"
 CONF_GRID_SENSOR: Final = "grid_sensor"
 CONF_SIGN: Final = "sign_convention"
 CONF_IMPORT_LIMIT: Final = "import_limit"  # W
-CONF_MARGIN: Final = "margin"  # W kept below the limit: target = limit - margin
-CONF_HYSTERESIS: Final = "hysteresis"  # W of headroom beyond a device's power before restoring
+# Switch-off margin: devices are shed while import is above target = limit - margin
+CONF_MARGIN: Final = "margin"
+# Switch-on margin: a device is switched on only if import, its power included, stays at
+# or below limit - on_margin. Larger than the switch-off margin, so a device switched on
+# isn't shed again straight away.
+CONF_ON_MARGIN: Final = "on_margin"
+# Before 0.6: W of headroom beyond a device's power; on_margin = margin + hysteresis
+CONF_HYSTERESIS: Final = "hysteresis"
 CONF_UPDATE_INTERVAL: Final = "update_interval"  # s between periodic re-checks
 CONF_FAULT_TIMEOUT: Final = "fault_timeout"  # s without a fresh reading before sensor_fault
+CONF_LOG_LEVEL: Final = "log_level"
 
 SIGN_IMPORT_POSITIVE: Final = "import_positive"
 SIGN_IMPORT_NEGATIVE: Final = "import_negative"
 
+# debug: every balancing cycle is logged with all it was based on
+LOG_LEVELS: Final = ("warning", "info", "debug")
+
 DEFAULT_IMPORT_LIMIT: Final = 7600.0
 DEFAULT_MARGIN: Final = 400.0
 DEFAULT_HYSTERESIS: Final = 200.0
+DEFAULT_ON_MARGIN: Final = DEFAULT_MARGIN + DEFAULT_HYSTERESIS
 DEFAULT_UPDATE_INTERVAL: Final = 5
 DEFAULT_FAULT_TIMEOUT: Final = 60
+DEFAULT_LOG_LEVEL: Final = "info"
 
 # ---- Notifications (a section of the global options) --------------------
 CONF_NOTIFICATIONS: Final = "notifications"
@@ -42,15 +54,16 @@ DEFAULTS: Final = {
     CONF_SIGN: SIGN_IMPORT_POSITIVE,
     CONF_IMPORT_LIMIT: DEFAULT_IMPORT_LIMIT,
     CONF_MARGIN: DEFAULT_MARGIN,
-    CONF_HYSTERESIS: DEFAULT_HYSTERESIS,
+    CONF_ON_MARGIN: DEFAULT_ON_MARGIN,
     CONF_UPDATE_INTERVAL: DEFAULT_UPDATE_INTERVAL,
     CONF_FAULT_TIMEOUT: DEFAULT_FAULT_TIMEOUT,
+    CONF_LOG_LEVEL: DEFAULT_LOG_LEVEL,
     CONF_NOTIFICATIONS: NOTIFICATION_DEFAULTS,
 }
 
 # Options the coordinator takes without a reload.
 LIVE_OPTIONS: Final = frozenset(
-    {CONF_IMPORT_LIMIT, CONF_MARGIN, CONF_HYSTERESIS, CONF_NOTIFICATIONS}
+    {CONF_IMPORT_LIMIT, CONF_MARGIN, CONF_ON_MARGIN, CONF_LOG_LEVEL, CONF_NOTIFICATIONS}
 )
 
 # Grid sensor updates closer together than this are evaluated once.
@@ -80,6 +93,13 @@ CONF_POWER_SENSOR: Final = "power_sensor"
 CONF_MIN_ON_TIME: Final = "min_on_time"  # s
 CONF_MIN_OFF_TIME: Final = "min_off_time"  # s
 CONF_LATENCY: Final = "latency"  # s before a command shows in the grid measurement
+# Weather compensation of a climate device (heat pump): the setpoint follows the outdoor
+# temperature on a straight line through these two points, flat beyond them
+CONF_OUTDOOR_SENSOR: Final = "outdoor_sensor"
+CONF_SETPOINT_AT_0: Final = "setpoint_at_0"  # °C setpoint at 0 °C outside
+CONF_SETPOINT_AT_15: Final = "setpoint_at_15"  # °C setpoint at 15 °C outside
+DEFAULT_SETPOINT_AT_0: Final = 40.0
+DEFAULT_SETPOINT_AT_15: Final = 30.0
 # The shared power supply (a supply subentry id) a device draws from, e.g. the outdoor
 # unit of a multi-split air conditioner. Its power and timing settings are the supply's.
 CONF_SUPPLY: Final = "supply"

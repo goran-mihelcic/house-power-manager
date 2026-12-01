@@ -17,9 +17,14 @@ from .const import (
     CONF_MIN_OFF_TIME,
     CONF_MIN_ON_TIME,
     CONF_NOMINAL_POWER,
+    CONF_OUTDOOR_SENSOR,
     CONF_POWER_SENSOR,
     CONF_PRIORITY,
+    CONF_SETPOINT_AT_0,
+    CONF_SETPOINT_AT_15,
     CONF_SUPPLY,
+    DEFAULT_SETPOINT_AT_0,
+    DEFAULT_SETPOINT_AT_15,
     DEVICE_DEFAULTS,
     DEVICE_TYPE_CLIMATE,
     DEVICE_TYPE_SWITCH,
@@ -103,11 +108,20 @@ class ManagedDevice(PowerUnit):
     # the setpoint asked for, applied when granted
     desired_mode: str | None = None
     desired_temp: float | None = None
+    # Weather compensation (a climate device): its setpoint follows the outdoor temperature
+    outdoor_sensor: str | None = None
+    setpoint_at_0: float = DEFAULT_SETPOINT_AT_0
+    setpoint_at_15: float = DEFAULT_SETPOINT_AT_15
 
     @property
     def uses_modes(self) -> bool:
         """Switched with a mode rather than turn_on / turn_off."""
         return self.kind in (DEVICE_TYPE_CLIMATE, DEVICE_TYPE_WATER_HEATER)
+
+    @property
+    def compensated(self) -> bool:
+        """The setpoint comes from the outdoor temperature, not from requests."""
+        return self.kind == DEVICE_TYPE_CLIMATE and bool(self.outdoor_sensor)
 
     @classmethod
     def from_subentry(cls, subentry: ConfigSubentry) -> ManagedDevice:
@@ -119,6 +133,9 @@ class ManagedDevice(PowerUnit):
             control_entity=data[CONF_CONTROL_ENTITY],
             kind=data.get(CONF_DEVICE_TYPE, DEVICE_TYPE_SWITCH),
             supply_id=data.get(CONF_SUPPLY),
+            outdoor_sensor=data.get(CONF_OUTDOOR_SENSOR),
+            setpoint_at_0=float(data.get(CONF_SETPOINT_AT_0, DEFAULT_SETPOINT_AT_0)),
+            setpoint_at_15=float(data.get(CONF_SETPOINT_AT_15, DEFAULT_SETPOINT_AT_15)),
             **_power_settings(data),
         )
 
@@ -136,6 +153,7 @@ class ManagedDevice(PowerUnit):
             changed_at=self.changed_at,
             commanded_at=self.commanded_at,
             followed=self.reason == Reason.MANUAL,
+            name=self.name,
         )
 
     @property
@@ -192,6 +210,7 @@ class Supply(PowerUnit):
             changed_at=self.changed_at,
             commanded_at=max(commands, default=None),
             followed=self.reason == Reason.MANUAL,
+            name=self.name,
         )
 
     @property

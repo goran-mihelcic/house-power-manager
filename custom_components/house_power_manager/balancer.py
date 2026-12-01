@@ -111,17 +111,33 @@ class DeviceInput:
     # Switched outside the integration: its power isn't anticipated, so it is only shed
     # once the measurement shows import over target
     followed: bool = False
+    name: str = ""  # for the decision trace
+
+    @property
+    def label(self) -> str:
+        return f"{self.name or self.id} [priority {self.priority}]"
 
     def settling(self, now: float) -> bool:
         """A recent change or command may not show in the measurement yet."""
+        return self.settle_left(now) > 0
+
+    def settle_left(self, now: float) -> float:
         times = [t for t in (self.changed_at, self.commanded_at) if t is not None]
-        return bool(times) and now - max(times) < self.latency
+        return max(self.latency - (now - max(times)), 0) if times else 0
 
     def on_long_enough(self, now: float) -> bool:
-        return self.changed_at is None or now - self.changed_at >= self.min_on
+        return self.on_left(now) <= 0
+
+    def on_left(self, now: float) -> float:
+        """s of minimum on time still to run."""
+        return 0 if self.changed_at is None else self.min_on - (now - self.changed_at)
 
     def off_long_enough(self, now: float) -> bool:
-        return self.changed_at is None or now - self.changed_at >= self.min_off
+        return self.off_left(now) <= 0
+
+    def off_left(self, now: float) -> float:
+        """s of minimum off time still to wait."""
+        return 0 if self.changed_at is None else self.min_off - (now - self.changed_at)
 
     def load(self, now: float) -> float:
         """W that revoking the grant would free."""
@@ -152,41 +168,88 @@ def _shed_order(devices: Iterable[DeviceInput], now: float) -> list[DeviceInput]
 
 
 def decide(
-    grid: GridSnapshot, devices: Sequence[DeviceInput], now: float, hysteresis: float = 0
+    grid: GridSnapshot,
+    devices: Sequence[DeviceInput],
+    now: float,
+    hysteresis: float = 0,
+    trace: list[str] | None = None,
 ) -> list[Action]:
-    """The grant changes to make now."""
+    """The grant changes to make now.
+
+    `hysteresis` is the extra headroom needed to switch a device on (switch-on margin minus
+    switch-off margin). With a `trace` list, why: a line for each step and each device.
+    """
     actions: list[Action] = []
     revoked: set[str] = set()
+
+    def note(text: str) -> None:
+        if trace is not None:
+            trace.append(text)
 
     def revoke(device: DeviceInput, reason: Reason) -> None:
         actions.append(Action(device.id, False, reason))
         revoked.add(device.id)
 
     for device in devices:
-        if device.granted and not device.requested and device.on_long_enough(now):
-            revoke(device, Reason.RELEASED)
+        if device.granted and not device.requested:
+            if device.on_long_enough(now):
+                revoke(device, Reason.RELEASED)
+                note(f"{device.label}: request ended -> switched off")
+            else:
+                left = device.on_left(now)
+                note(f"{device.label}: request ended, runs {left:.0f} s more (minimum on time)")
 
     if grid.headroom is None:  # no trustworthy measurement: hold
+        note(f"No trustworthy grid measurement ({grid.fault}): grants held, nothing switched on")
         return actions
 
     # Headroom once changes not yet in the measurement have taken effect
     headroom = grid.headroom - sum(d.unseen(now) for d in devices if d.id not in revoked)
     headroom += sum(d.load(now) for d in devices if d.id in revoked)
+    for device in devices:
+        if device.id not in revoked and (unseen := device.unseen(now)):
+            note(
+                f"{device.label}: {unseen:+.0f} W not in the measurement yet "
+                f"({device.settle_left(now):.0f} s of {device.latency:.0f} s latency left)"
+            )
+    for device in devices:
+        if device.id in revoked:
+            note(f"{device.label}: switching off frees {device.load(now):.0f} W")
+    note(f"Headroom {grid.headroom:.0f} W measured, {headroom:.0f} W once pending changes show")
     running = [d for d in devices if d.granted and d.id not in revoked and d.load(now) > 0]
 
     if headroom < 0:
         emergency = grid.status is Status.EMERGENCY
+        note(
+            f"Over target by {-headroom:.0f} W"
+            + (": over the hard limit, minimum on times ignored" if emergency else "")
+        )
         for device in _shed_order(running, now):
             if headroom >= 0:
-                break
+                note(f"{device.label}: keeps running, enough was shed")
+                continue
             if emergency or device.on_long_enough(now):
-                revoke(device, Reason.EMERGENCY if emergency else Reason.OVER_TARGET)
+                reason = Reason.EMERGENCY if emergency else Reason.OVER_TARGET
+                revoke(device, reason)
                 headroom += device.load(now)
+                note(f"{device.label}: shed ({reason}), frees {device.load(now):.0f} W")
+            else:
+                note(f"{device.label}: kept, {device.on_left(now):.0f} s of minimum on time left")
+        if headroom < 0:
+            note(f"Still {-headroom:.0f} W over target: nothing more can be shed now")
         return actions
 
-    if actions or any(d.settling(now) for d in devices):
+    if actions:
+        note("A device was switched off this cycle: switching on waits for the next")
+        return actions
+    if settling := [d for d in devices if d.settling(now)]:
+        names = ", ".join(f"{d.label} {d.settle_left(now):.0f} s" for d in settling)
+        note(f"Waiting for changes to show in the measurement ({names}): nothing switched on")
         return actions  # one step per cycle, on a settled measurement
 
+    for device in devices:
+        if device.requested and not device.granted and not device.off_long_enough(now):
+            note(f"{device.label}: waits {device.off_left(now):.0f} s more (minimum off time)")
     waiting = sorted(
         (d for d in devices if d.requested and not d.granted and d.off_long_enough(now)),
         key=lambda d: (-d.priority, d.id),
@@ -194,13 +257,28 @@ def decide(
     for device in waiting:
         need = device.nominal_power + hysteresis
         if headroom >= need:
+            note(
+                f"{device.label}: needs {need:.0f} W ({device.nominal_power:.0f} W + "
+                f"{hysteresis:.0f} W switch-on margin), headroom {headroom:.0f} W -> switched on"
+            )
             return [Action(device.id, True, Reason.HEADROOM)]
         lower = [d for d in running if d.priority < device.priority and d.on_long_enough(now)]
-        if headroom + sum(d.load(now) for d in lower) >= need:
+        freeable = sum(d.load(now) for d in lower)
+        if headroom + freeable >= need:
             for victim in _shed_order(lower, now):
                 if headroom >= need:
                     break
                 revoke(victim, Reason.PREEMPTED)
                 headroom += victim.load(now)
+                note(
+                    f"{victim.label}: switched off to make room for {device.label}, "
+                    f"frees {victim.load(now):.0f} W"
+                )
+            note(f"{device.label}: switched on once that shows in the measurement")
             return actions
+        note(
+            f"{device.label}: needs {need:.0f} W, headroom {headroom:.0f} W"
+            + (f" (+{freeable:.0f} W from less important devices)" if freeable else "")
+            + " -> waits"
+        )
     return actions

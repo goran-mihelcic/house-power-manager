@@ -1,6 +1,7 @@
 """Managed devices: requests, grants, control entities, persistence, services and flows."""
 
 from datetime import timedelta
+import logging
 from typing import Any
 
 from freezegun.api import FrozenDateTimeFactory
@@ -669,7 +670,7 @@ async def test_supply_names_from_0_3_are_migrated(hass: HomeAssistant) -> None:
     assert await hass.config_entries.async_setup(entry.entry_id)
     await hass.async_block_till_done()
 
-    assert entry.minor_version == 3
+    assert entry.minor_version == 4
     supplies = [s for s in entry.subentries.values() if s.subentry_type == SUBENTRY_SUPPLY]
     assert [s.title for s in supplies] == ["Outdoor unit"]
     assert supplies[0].data[CONF_NOMINAL_POWER] == 2000
@@ -748,7 +749,12 @@ async def test_add_climate_device(hass: HomeAssistant) -> None:
     assert control.config["domain"] == ["climate"]
     result = await hass.config_entries.subentries.async_configure(
         result["flow_id"],
-        {CONF_NAME: "Bedroom AC", CONF_PRIORITY: 3, CONF_CONTROL_ENTITY: "climate.bedroom"},
+        {
+            CONF_NAME: "Bedroom AC",
+            CONF_PRIORITY: 3,
+            CONF_CONTROL_ENTITY: "climate.bedroom",
+            "weather_compensation": {"setpoint_at_0": 40, "setpoint_at_15": 30},
+        },
     )
     result = await hass.config_entries.subentries.async_configure(result["flow_id"], NEW_POWER)
     assert result["type"] is FlowResultType.CREATE_ENTRY
@@ -773,9 +779,112 @@ async def test_device_types_from_before_0_5_are_migrated(hass: HomeAssistant) ->
     entry.add_to_hass(hass)
     assert await hass.config_entries.async_setup(entry.entry_id)
     await hass.async_block_till_done()
-    assert entry.minor_version == 3
+    assert entry.minor_version == 4
     assert {sub.subentry_id: sub.data["type"] for sub in entry.subentries.values()} == {
         "floor": "switch",
         "ac": "climate",
         "tank": "water_heater",
     }
+
+
+# ---- Switch-on margin and logging -------------------------------------------
+
+
+async def test_switch_on_margin(hass: HomeAssistant, freezer: FrozenDateTimeFactory) -> None:
+    # Off above 7200 W (margin 400 W); on only if it stays at or below 6600 W (1000 W)
+    await setup_booleans(hass, "floor")
+    set_grid(hass, 4700)
+    await setup_hpm(hass, [FLOOR], on_margin=1000)
+    await _switch(hass, "switch.floor_heating_requested", True)
+    assert _state(hass, "input_boolean.floor") == "off"  # 4700 + 2000 > 6600
+
+    await _elapse(hass, freezer, 2)
+    set_grid(hass, 4600)
+    await hass.async_block_till_done()
+    assert _state(hass, "input_boolean.floor") == "on"  # 4600 + 2000 = 6600
+    attrs = hass.states.get("sensor.hpm_headroom").attributes
+    assert attrs["switch_on_level"] == 6600
+
+
+async def test_switch_on_margin_below_switch_off_margin_is_refused(hass: HomeAssistant) -> None:
+    await _setup(hass, FLOOR)
+    with pytest.raises(ServiceValidationError):
+        await hass.services.async_call(
+            "number",
+            "set_value",
+            {"entity_id": "number.hpm_on_margin", "value": 300},
+            blocking=True,
+        )
+
+
+async def test_restore_hysteresis_becomes_the_switch_on_margin(hass: HomeAssistant) -> None:
+    set_grid(hass, 1000)
+    options = {k: v for k, v in DEFAULTS.items() if k != "on_margin"}
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        entry_id=ENTRY_ID,
+        options={**options, CONF_GRID_SENSOR: GRID, "margin": 500, "hysteresis": 300},
+        minor_version=3,
+    )
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    assert entry.minor_version == 4
+    assert entry.options["on_margin"] == 800
+    assert "hysteresis" not in entry.options
+
+
+async def test_log_level_option(hass: HomeAssistant) -> None:
+    logger = logging.getLogger("custom_components.house_power_manager")
+    entry = await _setup(hass, FLOOR)
+    assert logger.level == logging.INFO
+    hass.config_entries.async_update_entry(entry, options={**entry.options, "log_level": "debug"})
+    await hass.async_block_till_done()
+    assert logger.level == logging.DEBUG
+    assert entry.runtime_data is not None
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    assert logger.level == logging.NOTSET
+
+
+async def test_debug_logs_every_decision(
+    hass: HomeAssistant, caplog: pytest.LogCaptureFixture
+) -> None:
+    await setup_booleans(hass, "floor", "pool")
+    set_grid(hass, 6000)
+    await setup_hpm(hass, [FLOOR, POOL], log_level="debug")
+    caplog.clear()
+    await _switch(hass, "switch.floor_heating_requested", True)
+    cycle = next(r.getMessage() for r in caplog.records if r.getMessage().startswith("Cycle:"))
+    assert "import 6000 W (sensor.grid_power 6000 W" in cycle
+    assert "Floor heating [priority 5]: requested, not granted, nominal 2000 W" in cycle
+    assert "input_boolean.floor off" in cycle
+    assert "Floor heating [priority 5]: needs 2200 W, headroom 1200 W -> waits" in cycle
+    assert "Actions: none" in cycle
+
+
+async def test_climate_device_with_weather_compensation(hass: HomeAssistant) -> None:
+    hass.states.async_set("sensor.outdoor", "5", {"unit_of_measurement": "°C"})
+    entry = await _setup(hass, FLOOR)
+    result = await _start_flow(hass, entry, kind="climate")
+    result = await hass.config_entries.subentries.async_configure(
+        result["flow_id"],
+        {
+            CONF_NAME: "Heat pump",
+            CONF_PRIORITY: 6,
+            CONF_CONTROL_ENTITY: "climate.heat_pump",
+            "weather_compensation": {
+                "outdoor_sensor": "sensor.outdoor",
+                "setpoint_at_0": 42,
+                "setpoint_at_15": 28,
+            },
+        },
+    )
+    result = await hass.config_entries.subentries.async_configure(result["flow_id"], NEW_POWER)
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    pump = next(s for s in entry.subentries.values() if s.title == "Heat pump")
+    assert pump.data["outdoor_sensor"] == "sensor.outdoor"
+    assert pump.data["setpoint_at_0"] == 42
+    assert pump.data["setpoint_at_15"] == 28
+    assert "weather_compensation" not in pump.data
+    # Without the sensor nothing is stored: no compensation
+    ac = next(s for s in entry.subentries.values() if s.title == "Floor heating")
+    assert "setpoint_at_0" not in ac.data

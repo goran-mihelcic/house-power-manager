@@ -7,13 +7,14 @@ from homeassistant.data_entry_flow import FlowResultType
 from custom_components.house_power_manager.const import (
     CONF_FAULT_TIMEOUT,
     CONF_GRID_SENSOR,
-    CONF_HYSTERESIS,
     CONF_IMPORT_LIMIT,
+    CONF_LOG_LEVEL,
     CONF_MARGIN,
     CONF_NOTIFICATIONS,
     CONF_NOTIFY_LIMIT,
     CONF_NOTIFY_SHED,
     CONF_NOTIFY_TARGETS,
+    CONF_ON_MARGIN,
     CONF_SIGN,
     CONF_UPDATE_INTERVAL,
     CONF_WARNING_MARGIN,
@@ -29,7 +30,8 @@ USER_INPUT = {
     CONF_SIGN: SIGN_IMPORT_POSITIVE,
     CONF_IMPORT_LIMIT: 7600.0,
     CONF_MARGIN: 400.0,
-    CONF_HYSTERESIS: 200.0,
+    CONF_ON_MARGIN: 600.0,
+    CONF_LOG_LEVEL: "info",
     CONF_UPDATE_INTERVAL: 5.0,
     CONF_FAULT_TIMEOUT: 60.0,
     CONF_NOTIFICATIONS: {
@@ -71,11 +73,12 @@ async def test_missing_sensor(hass: HomeAssistant) -> None:
 async def test_unsupported_unit_and_margin(hass: HomeAssistant) -> None:
     set_grid(hass, 1200, "kWh")
     result = await hass.config_entries.flow.async_configure(
-        await _start(hass), {**USER_INPUT, CONF_IMPORT_LIMIT: 2000.0, CONF_MARGIN: 2000.0}
+        await _start(hass),
+        {**USER_INPUT, CONF_IMPORT_LIMIT: 2000.0, CONF_MARGIN: 2000.0, CONF_ON_MARGIN: 2000.0},
     )
     assert result["errors"] == {
         CONF_GRID_SENSOR: "unsupported_unit",
-        CONF_MARGIN: "margin_too_large",
+        CONF_ON_MARGIN: "margin_too_large",
     }
 
 

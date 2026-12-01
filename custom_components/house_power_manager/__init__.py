@@ -14,13 +14,18 @@ from homeassistant.helpers.typing import ConfigType
 from .const import (
     CONF_CONTROL_ENTITY,
     CONF_DEVICE_TYPE,
+    CONF_HYSTERESIS,
     CONF_LATENCY,
+    CONF_MARGIN,
     CONF_MIN_OFF_TIME,
     CONF_MIN_ON_TIME,
     CONF_NOMINAL_POWER,
+    CONF_ON_MARGIN,
     CONF_SUPPLY,
     CONF_SUPPLY_GROUP,
     CONTROL_DOMAINS,
+    DEFAULT_HYSTERESIS,
+    DEFAULT_MARGIN,
     DEVICE_TYPE_SWITCH,
     DOMAIN,
     SUBENTRY_DEVICE,
@@ -63,7 +68,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: HpmConfigEntry) -> bool:
 
 async def async_unload_entry(hass: HomeAssistant, entry: HpmConfigEntry) -> bool:
     """Stop balancing and remove the entities."""
-    return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+    if unloaded := await hass.config_entries.async_unload_platforms(entry, PLATFORMS):
+        logging.getLogger(__name__).setLevel(logging.NOTSET)  # back to Home Assistant's
+    return unloaded
 
 
 async def async_migrate_entry(hass: HomeAssistant, entry: HpmConfigEntry) -> bool:
@@ -76,6 +83,13 @@ async def async_migrate_entry(hass: HomeAssistant, entry: HpmConfigEntry) -> boo
     if entry.minor_version < 3:
         _migrate_device_types(hass, entry)
         hass.config_entries.async_update_entry(entry, minor_version=3)
+    if entry.minor_version < 4:
+        # Restore hysteresis became the switch-on margin: margin + hysteresis
+        options = {k: v for k, v in entry.options.items() if k != CONF_HYSTERESIS}
+        options[CONF_ON_MARGIN] = entry.options.get(
+            CONF_MARGIN, DEFAULT_MARGIN
+        ) + entry.options.get(CONF_HYSTERESIS, DEFAULT_HYSTERESIS)
+        hass.config_entries.async_update_entry(entry, options=options, minor_version=4)
     return True
 
 

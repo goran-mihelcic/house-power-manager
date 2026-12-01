@@ -13,6 +13,9 @@ from homeassistant.components.climate import (
     ATTR_FAN_MODE,
     ATTR_HVAC_MODE,
     ATTR_HVAC_MODES,
+    ATTR_MAX_TEMP,
+    ATTR_MIN_TEMP,
+    ATTR_TARGET_TEMP_STEP,
     SERVICE_SET_FAN_MODE,
     SERVICE_SET_HVAC_MODE,
     SERVICE_SET_TEMPERATURE,
@@ -51,23 +54,34 @@ from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 from homeassistant.util import dt as dt_util
 
-from .balancer import Action, GridSnapshot, Reason, Status, decide, normalize_import, to_watts
+from .balancer import (
+    Action,
+    DeviceInput,
+    GridSnapshot,
+    Reason,
+    Status,
+    decide,
+    normalize_import,
+    to_watts,
+)
+from .compensation import curve_setpoint, next_setpoint
 from .const import (
     CONF_FAULT_TIMEOUT,
     CONF_GRID_SENSOR,
-    CONF_HYSTERESIS,
     CONF_IMPORT_LIMIT,
+    CONF_LOG_LEVEL,
     CONF_MARGIN,
     CONF_NOTIFICATIONS,
     CONF_NOTIFY_LIMIT,
     CONF_NOTIFY_SHED,
     CONF_NOTIFY_TARGETS,
+    CONF_ON_MARGIN,
     CONF_PRIORITY,
     CONF_SIGN,
     CONF_UPDATE_INTERVAL,
     CONF_WARNING_MARGIN,
     DEBOUNCE_SECONDS,
-    DEFAULT_HYSTERESIS,
+    DEFAULT_LOG_LEVEL,
     DEVICE_TYPE_CLIMATE,
     DEVICE_TYPE_WATER_HEATER,
     DOMAIN,
@@ -172,6 +186,12 @@ def _reload_relevant(entry: ConfigEntry) -> dict[str, tuple[str, dict[str, Any]]
     }
 
 
+def apply_log_level(options: Mapping[str, Any]) -> None:
+    """The integration's log level from its options; debug logs every balancing cycle."""
+    level = options.get(CONF_LOG_LEVEL, DEFAULT_LOG_LEVEL)
+    logging.getLogger(__package__).setLevel(level.upper())
+
+
 def _notifications(options: Mapping[str, Any]) -> dict[str, Any]:
     return {**NOTIFICATION_DEFAULTS, **options.get(CONF_NOTIFICATIONS, {})}
 
@@ -200,7 +220,8 @@ class HpmCoordinator(DataUpdateCoordinator[GridSnapshot]):
         self.fault_timeout = timedelta(seconds=options[CONF_FAULT_TIMEOUT])
         self.limit = float(options[CONF_IMPORT_LIMIT])
         self.margin = float(options[CONF_MARGIN])
-        self.hysteresis = float(options.get(CONF_HYSTERESIS, DEFAULT_HYSTERESIS))
+        self.on_margin = float(options[CONF_ON_MARGIN])
+        apply_log_level(options)
         self.notifications = _notifications(options)
         self._limit_warned = False  # re-armed once import is back under target
         self.enabled = True
@@ -353,14 +374,17 @@ class HpmCoordinator(DataUpdateCoordinator[GridSnapshot]):
 
     @staticmethod
     def _follow_modes(device: ManagedDevice, old: State, new: State, is_on: bool) -> bool:
-        """A mode or setpoint set on the device itself becomes the one asked for."""
+        """A mode or setpoint set on the device itself becomes the one asked for.
+
+        Not the setpoint of a weather-compensated device: that is the curve's."""
         changed = False
         if is_on and new.state != old.state and new.state != device.desired_mode:
             device.desired_mode = new.state
             changed = True
         temp = to_float(new.attributes.get(ATTR_TEMPERATURE))
         if (
-            temp is not None
+            not device.compensated
+            and temp is not None
             and temp != to_float(old.attributes.get(ATTR_TEMPERATURE))
             and temp != device.desired_temp
         ):
@@ -381,6 +405,7 @@ class HpmCoordinator(DataUpdateCoordinator[GridSnapshot]):
             self._check_limit_warning(snapshot)
             if self.enabled:
                 now = dt_util.utcnow().timestamp()
+                self._compensate()
                 # Re-apply existing grants first (e.g. restored after a restart), so the
                 # balancer knows that power is on its way
                 await self._async_enforce(now)
@@ -433,9 +458,11 @@ class HpmCoordinator(DataUpdateCoordinator[GridSnapshot]):
             d for d in self.devices.values() if d.managed and d.supply_id is None
         ]
         units += [s for s in self.supplies.values() if s.active]
-        actions = decide(
-            grid, [u.as_input(self.measured_power(u)) for u in units], now, self.hysteresis
-        )
+        inputs = [u.as_input(self.measured_power(u)) for u in units]
+        trace: list[str] | None = [] if _LOGGER.isEnabledFor(logging.DEBUG) else None
+        actions = decide(grid, inputs, now, self.on_margin - self.margin, trace)
+        if trace is not None:
+            self._log_cycle(grid, inputs, trace, actions, now)
         for action in actions:
             self._apply(self.unit(action.device_id), action, grid, now)
         changed = bool(actions)
@@ -446,6 +473,132 @@ class HpmCoordinator(DataUpdateCoordinator[GridSnapshot]):
         if actions:
             self._notify_overload(actions, grid)
         return changed
+
+    def _log_cycle(
+        self,
+        grid: GridSnapshot,
+        inputs: list[DeviceInput],
+        trace: list[str],
+        actions: list[Action],
+        now: float,
+    ) -> None:
+        """Everything one balancing decision was based on, and why it went as it did."""
+        sensor = self.hass.states.get(self.grid_sensor)
+        raw = (
+            f"{sensor.state} {sensor.attributes.get(ATTR_UNIT_OF_MEASUREMENT, '')}".strip()
+            if sensor
+            else "missing"
+        )
+        age = (dt_util.utcnow() - self.measured_at).total_seconds()
+        lines = [
+            f"Cycle: import {_watts(grid.grid_import)} ({self.grid_sensor} {raw}, {age:.0f} s "
+            f"old), status {grid.status}, limit {grid.limit:.0f} W, switch-off above "
+            f"{grid.target:.0f} W, switch-on up to {self.limit - self.on_margin:.0f} W",
+        ]
+        for device_input in inputs:
+            unit = self.unit(device_input.id)
+            lines.append("  " + self._describe(unit, device_input, now))
+            if isinstance(unit, Supply):
+                lines += [f"    {self._describe_control(d)}" for d in unit.members]
+        for device in self.devices.values():
+            if not device.managed:
+                lines.append(
+                    f"  {device.name}: left alone (Managed off), {self._describe_control(device)}"
+                )
+        lines += ["  Decision:"] + [f"    {line}" for line in trace]
+        lines.append(
+            "  Actions: "
+            + (
+                ", ".join(
+                    f"{self.unit(a.device_id).name} {'on' if a.grant else 'off'} ({a.reason})"
+                    for a in actions
+                )
+                or "none"
+            )
+        )
+        _LOGGER.debug("%s", "\n".join(lines))
+
+    def _describe(self, unit: ManagedDevice | Supply, device_input: DeviceInput, now: float) -> str:
+        parts = [
+            f"{device_input.label}:",
+            "requested" if unit.requested else "not requested",
+            "granted" if unit.granted else "not granted",
+            f"nominal {device_input.nominal_power:.0f} W",
+        ]
+        if device_input.measured_power is not None:
+            parts.append(f"measured {device_input.measured_power:.0f} W")
+        if (left := device_input.on_left(now)) > 0 and unit.granted:
+            parts.append(f"min on {left:.0f} s left")
+        if (left := device_input.off_left(now)) > 0 and not unit.granted:
+            parts.append(f"min off {left:.0f} s left")
+        if device_input.followed:
+            parts.append("switched by hand")
+        if isinstance(unit, ManagedDevice):
+            parts.append(self._describe_control(unit))
+        return f"{parts[0]} {', '.join(parts[1:])}"
+
+    def _describe_control(self, device: ManagedDevice) -> str:
+        state = self.hass.states.get(device.control_entity)
+        text = f"{device.control_entity} {state.state if state else 'missing'}"
+        if state is not None and device.uses_modes:
+            temp = state.attributes.get(ATTR_TEMPERATURE)
+            text += f" {temp} °" if temp is not None else ""
+            text += f" (asked {device.desired_mode or '-'}"
+            text += f" {device.desired_temp} °)" if device.desired_temp is not None else ")"
+        if isinstance(device, ManagedDevice) and device.supply_id:
+            text = (
+                f"{device.name} [priority {device.priority}]: "
+                + ("requested, " if device.requested else "not requested, ")
+                + text
+            )
+        return text
+
+    def _compensate(self) -> None:
+        """Weather compensation: a heat pump's setpoint from the outdoor temperature."""
+        for device in self.devices.values():
+            if not device.compensated or not device.managed:
+                continue
+            outdoor = self.hass.states.get(device.outdoor_sensor or "")
+            outdoor_temp = to_float(outdoor.state) if _known(outdoor) else None
+            if outdoor_temp is None:
+                _LOGGER.debug(
+                    "%s: outdoor temperature %s unavailable, setpoint kept at %s",
+                    device.name,
+                    device.outdoor_sensor,
+                    device.desired_temp,
+                )
+                continue
+            curve = curve_setpoint(outdoor_temp, device.setpoint_at_0, device.setpoint_at_15)
+            state = self.hass.states.get(device.control_entity)
+            attrs = state.attributes if state else {}
+            # Within the device's own limits, so it isn't asked for what it can't take
+            if (low := to_float(attrs.get(ATTR_MIN_TEMP))) is not None:
+                curve = max(curve, low)
+            if (high := to_float(attrs.get(ATTR_MAX_TEMP))) is not None:
+                curve = min(curve, high)
+            step = to_float(attrs.get(ATTR_TARGET_TEMP_STEP)) or 1
+            setpoint = next_setpoint(curve, device.desired_temp, step)
+            _LOGGER.debug(
+                "%s: outdoor %.1f °C -> curve %.1f °C (%.1f °C at 0 °C, %.1f °C at 15 °C), "
+                "setpoint %s",
+                device.name,
+                outdoor_temp,
+                curve,
+                device.setpoint_at_0,
+                device.setpoint_at_15,
+                f"{device.desired_temp} kept" if setpoint is None else f"-> {setpoint}",
+            )
+            if setpoint is not None:
+                if device.desired_temp is not None:
+                    _LOGGER.info(
+                        "%s: setpoint %s -> %s °C for %.1f °C outside",
+                        device.name,
+                        device.desired_temp,
+                        setpoint,
+                        outdoor_temp,
+                    )
+                device.desired_temp = setpoint
+                self._save()
 
     def _sync_members(self, supply: Supply, now: float, reason: str | None = None) -> bool:
         """A supply's devices run while it is granted and they are requested.
@@ -609,7 +762,16 @@ class HpmCoordinator(DataUpdateCoordinator[GridSnapshot]):
             return [(SERVICE_TURN_OFF, {})]
         mode = on_mode(device, state)
         if is_on and (not device.desired_mode or state.state == mode):
-            return []  # running; in its own mode until a mode is asked for
+            # Running; in its own mode until a mode is asked for. A weather-compensated
+            # setpoint is kept up to date while it runs.
+            setpoint = to_float(state.attributes.get(ATTR_TEMPERATURE))
+            if (
+                device.compensated
+                and device.desired_temp is not None
+                and (setpoint is None or abs(setpoint - device.desired_temp) > 0.01)
+            ):
+                return [(SERVICE_SET_TEMPERATURE, {ATTR_TEMPERATURE: device.desired_temp})]
+            return []
         if mode is None:  # nothing to choose from: plain on
             return [] if is_on else [(SERVICE_TURN_ON, {})]
         commands = [(control.service, {control.field: mode})]
@@ -622,6 +784,7 @@ class HpmCoordinator(DataUpdateCoordinator[GridSnapshot]):
     ) -> None:
         """A command to the control entity; its echo is not taken for a manual change."""
         device.commanded_at = dt_util.utcnow().timestamp()
+        _LOGGER.debug("%s: %s %s %s", device.name, service, device.control_entity, data or "")
         try:
             await self.hass.services.async_call(
                 split_entity_id(device.control_entity)[0],
@@ -694,7 +857,8 @@ class HpmCoordinator(DataUpdateCoordinator[GridSnapshot]):
         self._options = dict(options)
         self.limit = float(options[CONF_IMPORT_LIMIT])
         self.margin = float(options[CONF_MARGIN])
-        self.hysteresis = float(options.get(CONF_HYSTERESIS, DEFAULT_HYSTERESIS))
+        self.on_margin = float(options[CONF_ON_MARGIN])
+        apply_log_level(options)
         self.notifications = _notifications(options)
         for subentry_id, device in self.devices.items():
             device.priority = int(entry.subentries[subentry_id].data[CONF_PRIORITY])
@@ -705,9 +869,13 @@ class HpmCoordinator(DataUpdateCoordinator[GridSnapshot]):
     def async_set_option(self, key: str, value: float) -> None:
         """Store a runtime-adjustable setting; the entry update listener applies it."""
         options = {**self.config_entry.options, key: value}
-        if options[CONF_MARGIN] >= options[CONF_IMPORT_LIMIT]:
+        if options[CONF_ON_MARGIN] >= options[CONF_IMPORT_LIMIT]:
             raise ServiceValidationError(
                 translation_domain=DOMAIN, translation_key="margin_too_large"
+            )
+        if options[CONF_ON_MARGIN] < options[CONF_MARGIN]:
+            raise ServiceValidationError(
+                translation_domain=DOMAIN, translation_key="on_margin_too_small"
             )
         self.hass.config_entries.async_update_entry(self.config_entry, options=options)
 
@@ -746,6 +914,13 @@ class HpmCoordinator(DataUpdateCoordinator[GridSnapshot]):
         power management off, or the device left alone, everything goes straight through.
         """
         through = not self.enabled or not device.managed
+        if temperature is not None and device.compensated and not through:
+            _LOGGER.debug(
+                "%s: setpoint %s not taken: it follows the outdoor temperature",
+                device.name,
+                temperature,
+            )
+            temperature = None
         if temperature is not None:
             device.desired_temp = temperature
             if through or device.granted:
@@ -795,3 +970,7 @@ class HpmCoordinator(DataUpdateCoordinator[GridSnapshot]):
         self.hass.config_entries.async_update_subentry(
             self.config_entry, subentry, data={**subentry.data, CONF_PRIORITY: priority}
         )
+
+
+def _watts(value: float | None) -> str:
+    return "?" if value is None else f"{value:.0f} W"

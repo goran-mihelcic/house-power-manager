@@ -8,19 +8,21 @@
           "grid_sensor": "Grid power sensor",
           "sign_convention": "Sign convention",
           "import_limit": "Import limit",
-          "margin": "Margin",
-          "hysteresis": "Restore hysteresis",
+          "margin": "Switch-off margin",
+          "on_margin": "Switch-on margin",
           "update_interval": "Update interval",
-          "fault_timeout": "Sensor fault timeout"
+          "fault_timeout": "Sensor fault timeout",
+          "log_level": "Log level"
         },
         "data_description": {
           "grid_sensor": "Power measured on the main connection (W, kW or MW). With PV this is import minus export, not house load.",
           "sign_convention": "How the sensor reports power drawn from the grid.",
           "import_limit": "Grid import at which the limiter cuts supply.",
-          "margin": "Import is kept this far below the limit. Target = limit − margin.",
-          "hysteresis": "A device is restored only when headroom exceeds its power by this much, so it isn't shed again straight away.",
+          "margin": "Devices are switched off while import is above limit − this (the target).",
+          "on_margin": "A device is switched on only if import, its own power included, stays at or below limit − this. Larger than the switch-off margin, so a device switched on isn't switched off again straight away.",
           "update_interval": "Re-check this often even when the sensor does not change.",
-          "fault_timeout": "Without a fresh reading for this long the sensor is treated as faulty."
+          "fault_timeout": "Without a fresh reading for this long the sensor is treated as faulty.",
+          "log_level": "Debug logs every balancing cycle with everything the decision was based on: import, pending changes, each device and why it was switched or not."
         },
         "sections": {
           "notifications": {
@@ -36,7 +38,7 @@
               "notify_targets": "A notify action such as mobile_app_my_phone, or a notify entity such as notify.family.",
               "notify_shed": "When import goes over the target or the limit and devices are switched off.",
               "notify_limit": "When import comes within the warning margin of the limit. Sent again only after import was back under the target.",
-              "warning_margin": "Import above limit − this counts as close. At most the margin, so normal balancing doesn't trigger it."
+              "warning_margin": "Import above limit − this counts as close. At most the switch-off margin, so normal balancing doesn't trigger it."
             }
           }
         }
@@ -45,9 +47,10 @@
     "error": {
       "sensor_not_found": "The sensor does not exist.",
       "unsupported_unit": "The sensor must report power in W, kW or MW.",
-      "margin_too_large": "The margin must be smaller than the import limit.",
+      "margin_too_large": "The margins must be smaller than the import limit.",
       "unknown_notify": "No notify action or notify entity with this name.",
-      "warning_below_target": "The warning margin must not be larger than the margin."
+      "warning_below_target": "The warning margin must not be larger than the switch-off margin.",
+      "on_margin_too_small": "The switch-on margin must be at least the switch-off margin."
     },
     "abort": {
       "single_instance_allowed": "House Power Manager is already set up."
@@ -61,19 +64,21 @@
           "grid_sensor": "Grid power sensor",
           "sign_convention": "Sign convention",
           "import_limit": "Import limit",
-          "margin": "Margin",
-          "hysteresis": "Restore hysteresis",
+          "margin": "Switch-off margin",
+          "on_margin": "Switch-on margin",
           "update_interval": "Update interval",
-          "fault_timeout": "Sensor fault timeout"
+          "fault_timeout": "Sensor fault timeout",
+          "log_level": "Log level"
         },
         "data_description": {
           "grid_sensor": "Power measured on the main connection (W, kW or MW). With PV this is import minus export, not house load.",
           "sign_convention": "How the sensor reports power drawn from the grid.",
           "import_limit": "Grid import at which the limiter cuts supply.",
-          "margin": "Import is kept this far below the limit. Target = limit − margin.",
-          "hysteresis": "A device is restored only when headroom exceeds its power by this much, so it isn't shed again straight away.",
+          "margin": "Devices are switched off while import is above limit − this (the target).",
+          "on_margin": "A device is switched on only if import, its own power included, stays at or below limit − this. Larger than the switch-off margin, so a device switched on isn't switched off again straight away.",
           "update_interval": "Re-check this often even when the sensor does not change.",
-          "fault_timeout": "Without a fresh reading for this long the sensor is treated as faulty."
+          "fault_timeout": "Without a fresh reading for this long the sensor is treated as faulty.",
+          "log_level": "Debug logs every balancing cycle with everything the decision was based on: import, pending changes, each device and why it was switched or not."
         },
         "sections": {
           "notifications": {
@@ -89,7 +94,7 @@
               "notify_targets": "A notify action such as mobile_app_my_phone, or a notify entity such as notify.family.",
               "notify_shed": "When import goes over the target or the limit and devices are switched off.",
               "notify_limit": "When import comes within the warning margin of the limit. Sent again only after import was back under the target.",
-              "warning_margin": "Import above limit − this counts as close. At most the margin, so normal balancing doesn't trigger it."
+              "warning_margin": "Import above limit − this counts as close. At most the switch-off margin, so normal balancing doesn't trigger it."
             }
           }
         }
@@ -98,9 +103,10 @@
     "error": {
       "sensor_not_found": "The sensor does not exist.",
       "unsupported_unit": "The sensor must report power in W, kW or MW.",
-      "margin_too_large": "The margin must be smaller than the import limit.",
+      "margin_too_large": "The margins must be smaller than the import limit.",
       "unknown_notify": "No notify action or notify entity with this name.",
-      "warning_below_target": "The warning margin must not be larger than the margin."
+      "warning_below_target": "The warning margin must not be larger than the switch-off margin.",
+      "on_margin_too_small": "The switch-on margin must be at least the switch-off margin."
     }
   },
   "config_subentries": {
@@ -133,6 +139,22 @@
             "priority": "1 is shed first. A device can take power from running devices with a lower number.",
             "control_entity": "The entity turned on when power is granted and off when it is shed.",
             "supply": "Optional. The shared supply this device draws from, such as the outdoor unit of a multi-split air conditioner. Its power and timing are set on the supply. Add the supply first with **Add shared power supply**."
+          },
+          "sections": {
+            "weather_compensation": {
+              "name": "Weather compensation (heat pump)",
+              "description": "Optional. The setpoint follows the outdoor temperature: a straight line between the setpoints at 0 °C and at 15 °C outside, flat beyond them. Requested setpoints are not used then.",
+              "data": {
+                "outdoor_sensor": "Outdoor temperature sensor",
+                "setpoint_at_0": "Setpoint at 0 °C outside",
+                "setpoint_at_15": "Setpoint at 15 °C outside"
+              },
+              "data_description": {
+                "outdoor_sensor": "Leave empty for no weather compensation.",
+                "setpoint_at_0": "E.g. the heat pump's outlet (flow) temperature when it is 0 °C outside.",
+                "setpoint_at_15": "The outlet temperature when it is 15 °C outside."
+              }
+            }
           }
         },
         "power": {
@@ -165,6 +187,22 @@
             "priority": "1 is shed first. A device can take power from running devices with a lower number.",
             "control_entity": "The entity turned on when power is granted and off when it is shed.",
             "supply": "Optional. The shared supply this device draws from, such as the outdoor unit of a multi-split air conditioner. Its power and timing are set on the supply. Add the supply first with **Add shared power supply**."
+          },
+          "sections": {
+            "weather_compensation": {
+              "name": "Weather compensation (heat pump)",
+              "description": "Optional. The setpoint follows the outdoor temperature: a straight line between the setpoints at 0 °C and at 15 °C outside, flat beyond them. Requested setpoints are not used then.",
+              "data": {
+                "outdoor_sensor": "Outdoor temperature sensor",
+                "setpoint_at_0": "Setpoint at 0 °C outside",
+                "setpoint_at_15": "Setpoint at 15 °C outside"
+              },
+              "data_description": {
+                "outdoor_sensor": "Leave empty for no weather compensation.",
+                "setpoint_at_0": "E.g. the heat pump's outlet (flow) temperature when it is 0 °C outside.",
+                "setpoint_at_15": "The outlet temperature when it is 15 °C outside."
+              }
+            }
           }
         },
         "reconfigure_power": {
@@ -259,6 +297,13 @@
         "import_positive": "Positive while importing from the grid",
         "import_negative": "Negative while importing from the grid"
       }
+    },
+    "log_level": {
+      "options": {
+        "warning": "Warning: problems only",
+        "info": "Info: devices switched, status changes",
+        "debug": "Debug: every decision with its reasons"
+      }
     }
   },
   "entity": {
@@ -277,7 +322,10 @@
         "name": "Import limit"
       },
       "margin": {
-        "name": "Margin"
+        "name": "Switch-off margin"
+      },
+      "on_margin": {
+        "name": "Switch-on margin"
       }
     },
     "sensor": {
@@ -376,13 +424,16 @@
   },
   "exceptions": {
     "margin_too_large": {
-      "message": "The margin must be smaller than the import limit."
+      "message": "The margins must be smaller than the import limit."
     },
     "unknown_device": {
       "message": "No managed device {device}."
     },
     "not_loaded": {
       "message": "House Power Manager is not loaded."
+    },
+    "on_margin_too_small": {
+      "message": "The switch-on margin must be at least the switch-off margin."
     }
   }
 }

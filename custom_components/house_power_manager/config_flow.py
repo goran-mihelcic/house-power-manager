@@ -25,9 +25,9 @@ from .const import (
     CONF_DEVICE_TYPE,
     CONF_FAULT_TIMEOUT,
     CONF_GRID_SENSOR,
-    CONF_HYSTERESIS,
     CONF_IMPORT_LIMIT,
     CONF_LATENCY,
+    CONF_LOG_LEVEL,
     CONF_MARGIN,
     CONF_MIN_OFF_TIME,
     CONF_MIN_ON_TIME,
@@ -36,13 +36,19 @@ from .const import (
     CONF_NOTIFY_LIMIT,
     CONF_NOTIFY_SHED,
     CONF_NOTIFY_TARGETS,
+    CONF_ON_MARGIN,
+    CONF_OUTDOOR_SENSOR,
     CONF_POWER_SENSOR,
     CONF_PRIORITY,
+    CONF_SETPOINT_AT_0,
+    CONF_SETPOINT_AT_15,
     CONF_SIGN,
     CONF_SUPPLY,
     CONF_UPDATE_INTERVAL,
     CONF_WARNING_MARGIN,
     CONTROL_DOMAINS,
+    DEFAULT_SETPOINT_AT_0,
+    DEFAULT_SETPOINT_AT_15,
     DEFAULTS,
     DEVICE_DEFAULTS,
     DEVICE_TYPE_CLIMATE,
@@ -50,6 +56,7 @@ from .const import (
     DEVICE_TYPE_WATER_HEATER,
     DEVICE_TYPES,
     DOMAIN,
+    LOG_LEVELS,
     SIGN_IMPORT_NEGATIVE,
     SIGN_IMPORT_POSITIVE,
     SUBENTRY_DEVICE,
@@ -82,9 +89,16 @@ SCHEMA = vol.Schema(
         ),
         vol.Required(CONF_IMPORT_LIMIT): _number(1000, 50000, 100, "W"),
         vol.Required(CONF_MARGIN): _number(0, 5000, 50, "W"),
-        vol.Required(CONF_HYSTERESIS): _number(0, 5000, 50, "W"),
+        vol.Required(CONF_ON_MARGIN): _number(0, 5000, 50, "W"),
         vol.Required(CONF_UPDATE_INTERVAL): _number(1, 60, 1, "s"),
         vol.Required(CONF_FAULT_TIMEOUT): _number(10, 600, 5, "s"),
+        vol.Required(CONF_LOG_LEVEL): sel.SelectSelector(
+            sel.SelectSelectorConfig(
+                options=list(LOG_LEVELS),
+                translation_key="log_level",
+                mode=sel.SelectSelectorMode.DROPDOWN,
+            )
+        ),
         vol.Required(CONF_NOTIFICATIONS): section(
             vol.Schema(
                 {
@@ -124,7 +138,44 @@ def _device_schema(entry: ConfigEntry, kind: str) -> vol.Schema:
         schema[vol.Optional(CONF_SUPPLY)] = sel.SelectSelector(
             sel.SelectSelectorConfig(options=supplies, mode=sel.SelectSelectorMode.DROPDOWN)
         )
+    if kind == DEVICE_TYPE_CLIMATE:
+        schema[vol.Required(COMPENSATION_SECTION)] = section(
+            COMPENSATION_SCHEMA, {"collapsed": True}
+        )
     return vol.Schema(schema)
+
+
+# A heat pump's setpoint from the outdoor temperature; off without an outdoor sensor
+COMPENSATION_SECTION = "weather_compensation"  # in the form only: stored flat
+COMPENSATION_SCHEMA = vol.Schema(
+    {
+        vol.Optional(CONF_OUTDOOR_SENSOR): sel.EntitySelector(
+            sel.EntitySelectorConfig(domain="sensor", device_class="temperature")
+        ),
+        vol.Required(CONF_SETPOINT_AT_0): _number(5, 80, 0.5, "°C"),
+        vol.Required(CONF_SETPOINT_AT_15): _number(5, 80, 0.5, "°C"),
+    }
+)
+COMPENSATION_KEYS = (CONF_OUTDOOR_SENSOR, CONF_SETPOINT_AT_0, CONF_SETPOINT_AT_15)
+
+
+def _unpack_compensation(user_input: dict[str, Any]) -> dict[str, Any]:
+    """The section's settings, flat; none when no outdoor sensor is chosen."""
+    settings = user_input.pop(COMPENSATION_SECTION, None) or {}
+    return settings if settings.get(CONF_OUTDOOR_SENSOR) else {}
+
+
+def _pack_compensation(current: dict[str, Any]) -> dict[str, Any]:
+    """Stored settings as the form shows them."""
+    settings = {
+        CONF_SETPOINT_AT_0: DEFAULT_SETPOINT_AT_0,
+        CONF_SETPOINT_AT_15: DEFAULT_SETPOINT_AT_15,
+        **{key: current[key] for key in COMPENSATION_KEYS if key in current},
+    }
+    return {
+        **{k: v for k, v in current.items() if k not in COMPENSATION_KEYS},
+        COMPENSATION_SECTION: settings,
+    }
 
 
 # Power and timing of a device on its own supply, or of a shared supply
@@ -156,8 +207,10 @@ def _validate(hass: HomeAssistant, user_input: dict[str, Any]) -> dict[str, str]
     errors: dict[str, str] = {}
     if error := _power_unit_error(hass, user_input[CONF_GRID_SENSOR]):
         errors[CONF_GRID_SENSOR] = error
-    if user_input[CONF_MARGIN] >= user_input[CONF_IMPORT_LIMIT]:
-        errors[CONF_MARGIN] = "margin_too_large"
+    if user_input[CONF_ON_MARGIN] >= user_input[CONF_IMPORT_LIMIT]:
+        errors[CONF_ON_MARGIN] = "margin_too_large"
+    if user_input[CONF_ON_MARGIN] < user_input[CONF_MARGIN]:
+        errors[CONF_ON_MARGIN] = "on_margin_too_small"
     notifications = user_input[CONF_NOTIFICATIONS]
     targets = [
         t.strip().removeprefix("notify.") for t in notifications.get(CONF_NOTIFY_TARGETS) or []
@@ -208,7 +261,8 @@ class HpmConfigFlow(ConfigFlow, domain=DOMAIN):
 
     VERSION = 1
     # 2: shared supplies are subentries, not names on devices. 3: devices have a type.
-    MINOR_VERSION = 3
+    # 4: a switch-on margin instead of the restore hysteresis.
+    MINOR_VERSION = 4
 
     @staticmethod
     @callback
@@ -324,7 +378,8 @@ class DeviceSubentryFlow(ConfigSubentryFlow):
             errors = _validate_device(entry, user_input, subentry_id)
             if not errors:
                 self._name = user_input.pop(CONF_NAME).strip()
-                self._data = {CONF_DEVICE_TYPE: self._kind, **user_input}
+                compensation = _unpack_compensation(user_input)
+                self._data = {CONF_DEVICE_TYPE: self._kind, **user_input, **compensation}
                 if user_input.get(CONF_SUPPLY):
                     return self._async_finish()
                 if self._reconfiguring:
@@ -334,7 +389,10 @@ class DeviceSubentryFlow(ConfigSubentryFlow):
             step_id=step_id,
             data_schema=self.add_suggested_values_to_schema(
                 _device_schema(entry, self._kind),
-                {**DEVICE_DEFAULTS, **(current or {}), **(user_input or {})},
+                {
+                    **_pack_compensation({**DEVICE_DEFAULTS, **(current or {})}),
+                    **(user_input or {}),
+                },
             ),
             errors=errors,
         )
