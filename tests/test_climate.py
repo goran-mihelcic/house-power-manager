@@ -14,6 +14,8 @@ from pytest_homeassistant_custom_component.common import (
     setup_test_component_platform,
 )
 
+from custom_components.house_power_manager.climate import PowerManagedClimate
+
 from .conftest import device, set_grid, setup_hpm
 
 THERMOSTAT = "climate.floor_thermostat"
@@ -204,3 +206,12 @@ async def test_straight_through_while_power_management_is_off(
     assert thermostat.target_temperature == 19
     await _call(hass, "turn_off")
     assert _mode(hass, THERMOSTAT) == "off"
+
+
+def test_native_temperature_names() -> None:
+    """HA 2026.11 reads native_*; the old names are only provided to older versions."""
+    old_ha = not hasattr(ClimateEntity, "native_temperature_unit")
+    for prop in ("temperature_unit", "current_temperature", "target_temperature"):
+        assert f"native_{prop}" in vars(PowerManagedClimate)
+        assert (prop in vars(PowerManagedClimate)) is old_ha
+    assert "_attr_temperature_unit" not in vars(PowerManagedClimate)

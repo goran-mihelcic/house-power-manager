@@ -14,6 +14,8 @@ from pytest_homeassistant_custom_component.common import (
     setup_test_component_platform,
 )
 
+from custom_components.house_power_manager.water_heater import PowerManagedWaterHeater
+
 from .conftest import device, set_grid, setup_hpm
 
 HEATER = "water_heater.hot_water"
@@ -137,3 +139,12 @@ async def test_changes_on_the_water_heater_are_followed(
     await _elapse(hass, freezer, 6)
     assert _state(hass, PROXY) == "eco"
     assert _state(hass, HEATER) == "eco"
+
+
+def test_native_temperature_names() -> None:
+    """HA 2026.11 reads native_*; the old names are only provided to older versions."""
+    old_ha = not hasattr(WaterHeaterEntity, "native_temperature_unit")
+    for prop in ("temperature_unit", "current_temperature", "target_temperature"):
+        assert f"native_{prop}" in vars(PowerManagedWaterHeater)
+        assert (prop in vars(PowerManagedWaterHeater)) is old_ha
+    assert "_attr_temperature_unit" not in vars(PowerManagedWaterHeater)

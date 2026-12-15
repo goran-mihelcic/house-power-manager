@@ -33,7 +33,7 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.event import async_track_state_change_event
 
 from .const import DEVICE_TYPE_CLIMATE
-from .coordinator import HpmConfigEntry, HpmCoordinator, on_mode, to_float
+from .coordinator import HpmConfigEntry, on_mode, to_float
 from .device import ManagedDevice
 from .entity import HpmDeviceEntity
 
@@ -58,12 +58,6 @@ class PowerManagedClimate(HpmDeviceEntity, ClimateEntity):
     """The managed thermostat, as asked for rather than as granted."""
 
     _device: ManagedDevice
-
-    def __init__(
-        self, coordinator: HpmCoordinator, device: ManagedDevice, description: EntityDescription
-    ) -> None:
-        super().__init__(coordinator, device, description)
-        self._attr_temperature_unit = coordinator.hass.config.units.temperature_unit
 
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()
@@ -122,14 +116,25 @@ class PowerManagedClimate(HpmDeviceEntity, ClimateEntity):
         return HVACAction(action) if action in HVACAction else None
 
     @property
-    def current_temperature(self) -> float | None:
+    def native_temperature_unit(self) -> str:
+        return self.coordinator.hass.config.units.temperature_unit
+
+    @property
+    def native_current_temperature(self) -> float | None:
         return to_float(self._attr(ATTR_CURRENT_TEMPERATURE))
 
     @property
-    def target_temperature(self) -> float | None:
+    def native_target_temperature(self) -> float | None:
         if self._device.desired_temp is not None:
             return self._device.desired_temp
         return to_float(self._attr(ATTR_TEMPERATURE))
+
+    if not hasattr(ClimateEntity, "native_temperature_unit"):
+        # Home Assistant before 2026.11 reads the names without native_; from 2026.11
+        # providing those is deprecated, and stops working in 2027.11.
+        temperature_unit = native_temperature_unit
+        current_temperature = native_current_temperature
+        target_temperature = native_target_temperature
 
     @property
     def target_temperature_step(self) -> float | None:
